@@ -1,10 +1,10 @@
 # Build APK Voxygen asli: port Android dari fork ejir/veloren (commit dipatok)
 # + patch di android-patches/ + rilis MINGGUAN terbaru dari Veloren resmi
-# (tag `weekly`, versi yang dipakai server resmi), lalu diterbitkan di Releases
-# supaya launcher di dalam APK bisa mengunduh update.
+# (commit dari API Airshipper, launcher resmi Veloren), lalu diterbitkan di
+# Releases supaya launcher di dalam APK bisa mengunduh update.
 #
 # Dipanggil oleh push ke android-test, dan oleh workflow "Cek update Veloren"
-# di branch master (otomatis kalau tag weekly berubah).
+# di branch master (otomatis kalau versi weekly berubah).
 name: Build Voxygen APK
 
 on:
@@ -16,6 +16,10 @@ on:
         description: Branch berisi patch
         type: string
         required: true
+      upstream_commit:
+        description: Commit Veloren resmi yang dibuild (kosong = tag weekly)
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -64,6 +68,8 @@ jobs:
           GIT_LFS_SKIP_SMUDGE: "1"
           # Commit upstream yang menjadi dasar fork.
           PORT_BASE: 648ec121ee78815d8c5288ec1ec648893ef20cdd
+          # Diisi oleh "Cek update Veloren" dari API Airshipper.
+          UPSTREAM_COMMIT: ${{ inputs.upstream_commit }}
         run: |
           git config user.name "android-build"
           git config user.email "android-build@users.noreply.github.com"
@@ -76,8 +82,16 @@ jobs:
           # di-merge. Selisih port diterapkan dengan 3-way di atas master resmi.
           # HEAD tetap commit resmi, sehingga versi yang dilaporkan ke server asli.
           git remote add upstream https://gitlab.com/veloren/veloren.git
-          git fetch upstream "+refs/tags/weekly:refs/tags/upstream-weekly"
-          git checkout -q --detach "upstream-weekly^{commit}"
+          if [ -n "${UPSTREAM_COMMIT:-}" ]; then
+            # Commit yang dilaporkan API Airshipper; build persis versi itu.
+            echo "Memakai commit dari API Airshipper: $UPSTREAM_COMMIT"
+            git fetch upstream "+$UPSTREAM_COMMIT:refs/remotes/upstream-target"
+            git checkout -q --detach "$UPSTREAM_COMMIT"
+          else
+            # Tanpa input (mis. push manual): pakai tag weekly terbaru.
+            git fetch upstream "+refs/tags/weekly:refs/tags/upstream-weekly"
+            git checkout -q --detach "upstream-weekly^{commit}"
+          fi
           # Gagal di sini berarti ada konflik antara update resmi dan port Android.
           git apply --3way --index "$RUNNER_TEMP/port.diff"
 
@@ -105,14 +119,21 @@ jobs:
             echo "kit_sha=$(git -C ../kit rev-parse HEAD)"
           } >> "$GITHUB_OUTPUT"
 
-          # Launcher di HP bertanya ke API ini; pastikan jawabannya cocok.
-          api="$(curl -fsSL --max-time 30 \
-            'https://gitlab.com/api/v4/projects/veloren%2Fveloren/repository/tags/weekly' \
-            | jq -r .commit.id || true)"
+          # Launcher resmi (Airshipper) memakai endpoint ini; pastikan build
+          # sama dengan versi weekly yang sedang diedarkan.
+          api="$(curl -fsSL --retry 3 --max-time 30 \
+            'https://download.veloren.net/version/linux/x86_64/weekly' \
+            | tr -d '[:space:]' || true)"
+          if ! [[ "$api" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning::API Airshipper tidak menjawab commit valid; memakai API GitLab."
+            api="$(curl -fsSL --max-time 30 \
+              'https://gitlab.com/api/v4/projects/veloren%2Fveloren/repository/tags/weekly' \
+              | jq -r .commit.id || true)"
+          fi
           if [ "$api" = "$commit" ]; then
-            echo "API GitLab cocok: $api"
+            echo "API weekly cocok: $api"
           else
-            echo "::warning::API GitLab menjawab '$api', commit yang dibuild '$commit'"
+            echo "::warning::API weekly menjawab '$api', commit yang dibuild '$commit'"
           fi
 
       # Gambar tombol sentuh bawaan. Disalin setelah LFS selesai, karena berkas
