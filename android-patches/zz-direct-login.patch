@@ -1454,8 +1454,70 @@ index 1ad4de914f3c6f54c4ef4b78d39756b62a24d791..50c20820a5c321e04adabafafe09eb2a
      }
      crate::app::run(&app);
  }
+diff --git a/voxygen/src/menu/char_selection/ui.rs b/voxygen/src/menu/char_selection/ui.rs
+index 5b9fb54c84a2d099908b40e723a697235ff12241..76ff755e0fb967debb6aa7934943c6a5da51c2cd 100644
+--- a/voxygen/src/menu/char_selection/ui.rs
++++ b/voxygen/src/menu/char_selection/ui.rs
+@@ -2196,6 +2196,9 @@ pub struct CharSelectionUi {
+     enter_pressed: bool,
+     select_character: Option<CharacterId>,
+     pub error: Option<String>,
++    /// Asks Android for the character's name.
++    #[cfg(target_os = "android")]
++    text_entry: crate::launcher_bridge::TextEntry<()>,
+ }
+ 
+ impl CharSelectionUi {
+@@ -2254,6 +2257,8 @@ impl CharSelectionUi {
+             enter_pressed: false,
+             select_character: None,
+             error: None,
++            #[cfg(target_os = "android")]
++            text_entry: crate::launcher_bridge::TextEntry::new(crate::launcher_bridge::keyboard()),
+         }
+     }
+ 
+@@ -2342,6 +2347,9 @@ impl CharSelectionUi {
+             messages.push(Message::Select(id))
+         }
+ 
++        #[cfg(target_os = "android")]
++        messages.extend(self.android_name_entry());
++
+         messages.into_iter().for_each(|message| {
+             self.controls
+                 .update(message, &mut events, &client.character_list().characters)
+@@ -2350,6 +2358,28 @@ impl CharSelectionUi {
+         events
+     }
+ 
++    /// Asks Android for the character's name while its field has the focus.
++    #[cfg(target_os = "android")]
++    fn android_name_entry(&mut self) -> Option<Message> {
++        use crate::launcher_bridge::Step;
++
++        let focused = matches!(
++            &self.controls.mode,
++            Mode::CreateOrEdit { name_input, .. } if name_input.is_focused()
++        );
++        match self.text_entry.step(focused.then_some(())) {
++            Step::Type((), text) => Some(Message::Name(text)),
++            Step::Leave => {
++                if let Mode::CreateOrEdit { name_input, .. } = &mut self.controls.mode {
++                    *name_input = Default::default();
++                }
++                None
++            },
++            // The name is only filled in; creating stays a separate button.
++            Step::Nothing | Step::Submit(()) => None,
++        }
++    }
++
+     pub fn render<'a>(&'a self, drawer: &mut UiDrawer<'_, 'a>) { self.ui.render(drawer); }
+ 
+     pub fn is_edit(&self) -> bool { matches!(&self.controls.mode, Mode::CreateOrEdit { .. }) }
 diff --git a/voxygen/src/menu/main/mod.rs b/voxygen/src/menu/main/mod.rs
-index 113f251bcfcc7bc6cc5b280688af1c5dd9dc8a9f..7e544ea2fb25e35df5639da599a1591843f1aa7a 100644
+index 113f251bcfcc7bc6cc5b280688af1c5dd9dc8a9f..0f46ee6f7497e9dd77b2dc5e097e41291aff555e 100644
 --- a/voxygen/src/menu/main/mod.rs
 +++ b/voxygen/src/menu/main/mod.rs
 @@ -82,6 +82,15 @@ pub struct MainMenuState {
@@ -1639,7 +1701,7 @@ index 113f251bcfcc7bc6cc5b280688af1c5dd9dc8a9f..7e544ea2fb25e35df5639da599a15918
                      // Stop secure service tasks.
                      self.secure_service_rx = None;
                      self.secure_service_tx = None;
-@@ -709,6 +760,49 @@ impl PlayState for MainMenuState {
+@@ -709,6 +760,57 @@ impl PlayState for MainMenuState {
      fn egui_enabled(&self) -> bool { false }
  }
  
@@ -1652,6 +1714,14 @@ index 113f251bcfcc7bc6cc5b280688af1c5dd9dc8a9f..7e544ea2fb25e35df5639da599a15918
 +
 +        match self.launch.take() {
 +            Some(Launch::Multiplayer { server, account }) => {
++                // Also the suggested name of a new character.
++                if !account.username.is_empty() {
++                    global_state
++                        .settings
++                        .networking
++                        .username
++                        .clone_from(&account.username);
++                }
 +                self.main_menu_ui
 +                    .start_multiplayer(server, account.username.clone());
 +                self.launcher_account = Some(account);
