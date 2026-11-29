@@ -1,0 +1,1753 @@
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index a5ae59c89f48aa54b565290fa224d4a20b4045ba..2d07858d320b244f31d5064c2714de088ad54460 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -156,7 +156,7 @@ val buildRustAndroid = tasks.register<Exec>("buildRustAndroid") {
+             "--package", "veloren-voxygen",
+             "--lib",
+             "--no-default-features",
+-            "--features", "android",
++            "--features", "android,singleplayer",
+         )
+     }
+ 
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index 8d6a36669df4e5c264fed6d1c5317748f5dd86e4..dd8da1847036139708c7e6d9fb54f59c6fc56b3a 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -13,6 +13,7 @@
+         android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+         <activity
+             android:name=".LauncherActivity"
++            android:windowSoftInputMode="stateHidden|adjustResize"
+             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode"
+             android:exported="true"
+             android:screenOrientation="sensorLandscape">
+diff --git a/android/app/src/main/java/net/veloren/android/Accounts.java b/android/app/src/main/java/net/veloren/android/Accounts.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..9e00b778d93ea6c015dc2cf51fda56111b40174b
+--- /dev/null
++++ b/android/app/src/main/java/net/veloren/android/Accounts.java
+@@ -0,0 +1,98 @@
++package net.veloren.android;
++
++import java.security.GeneralSecurityException;
++
++/**
++ * The multiplayer account. The password is only ever stored encrypted; without "remember"
++ * it is kept in memory until the launcher's process ends.
++ */
++final class Accounts {
++    /** Where the values are kept. A null value removes the key. */
++    interface Storage {
++        String get(String key);
++
++        void put(String key, String value);
++    }
++
++    /** Encrypts what goes into storage. */
++    interface Vault {
++        String seal(String plain) throws GeneralSecurityException;
++
++        String open(String sealed) throws GeneralSecurityException;
++    }
++
++    private static final String USERNAME = "username";
++    private static final String PASSWORD = "password";
++    private static final String REMEMBER = "remember";
++
++    /** The password that is not stored. Static so that it survives a new activity. */
++    private static String session = "";
++
++    private final Storage storage;
++    private final Vault vault;
++
++    Accounts(Storage storage, Vault vault) {
++        this.storage = storage;
++        this.vault = vault;
++    }
++
++    String username() {
++        String username = storage.get(USERNAME);
++        return username == null ? "" : username;
++    }
++
++    boolean remember() {
++        return !"false".equals(storage.get(REMEMBER));
++    }
++
++    /** Empty if there is none. */
++    String password() {
++        if (!session.isEmpty()) {
++            return session;
++        }
++        String sealed = storage.get(PASSWORD);
++        if (sealed == null) {
++            return "";
++        }
++        try {
++            return vault.open(sealed);
++        } catch (GeneralSecurityException | IllegalArgumentException e) {
++            // The key is gone (for example after restoring app data): ask again.
++            storage.put(PASSWORD, null);
++            return "";
++        }
++    }
++
++    boolean hasPassword() {
++        return !password().isEmpty();
++    }
++
++    /**
++     * An empty password keeps the current one, unless the username changed.
++     *
++     * @throws GeneralSecurityException if the password could not be encrypted; it is then
++     *     only kept in memory.
++     */
++    void save(String username, String password, boolean remember)
++            throws GeneralSecurityException {
++        String next = password;
++        if (next.isEmpty() && username.equals(username())) {
++            next = password();
++        }
++        storage.put(USERNAME, username);
++        storage.put(REMEMBER, Boolean.toString(remember));
++        storage.put(PASSWORD, null);
++        session = next;
++        if (remember && !next.isEmpty()) {
++            storage.put(PASSWORD, vault.seal(next));
++            session = "";
++        }
++    }
++
++    void clear() {
++        session = "";
++        storage.put(USERNAME, null);
++        storage.put(PASSWORD, null);
++        storage.put(REMEMBER, null);
++    }
++}
+diff --git a/android/app/src/main/java/net/veloren/android/KeystoreVault.java b/android/app/src/main/java/net/veloren/android/KeystoreVault.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..303a38c801cd36d5154c5d5e73d19a1ca3d91016
+--- /dev/null
++++ b/android/app/src/main/java/net/veloren/android/KeystoreVault.java
+@@ -0,0 +1,93 @@
++package net.veloren.android;
++
++import android.content.SharedPreferences;
++import android.security.keystore.KeyGenParameterSpec;
++import android.security.keystore.KeyProperties;
++
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++import java.security.GeneralSecurityException;
++import java.security.Key;
++import java.security.KeyStore;
++import java.util.Base64;
++
++import javax.crypto.Cipher;
++import javax.crypto.KeyGenerator;
++import javax.crypto.spec.GCMParameterSpec;
++
++/** AES-GCM with a key that stays inside the phone's keystore. */
++final class KeystoreVault implements Accounts.Vault {
++    private static final String PROVIDER = "AndroidKeyStore";
++    private static final String ALIAS = "veloren-account";
++    private static final String TRANSFORMATION = "AES/GCM/NoPadding";
++
++    /** The app's private preferences as the account's storage. */
++    static final class Preferences implements Accounts.Storage {
++        private final SharedPreferences preferences;
++
++        Preferences(SharedPreferences preferences) {
++            this.preferences = preferences;
++        }
++
++        @Override
++        public String get(String key) {
++            return preferences.getString(key, null);
++        }
++
++        @Override
++        public void put(String key, String value) {
++            SharedPreferences.Editor editor = preferences.edit();
++            if (value == null) {
++                editor.remove(key);
++            } else {
++                editor.putString(key, value);
++            }
++            editor.apply();
++        }
++    }
++
++    @Override
++    public String seal(String plain) throws GeneralSecurityException {
++        Cipher cipher = Cipher.getInstance(TRANSFORMATION);
++        cipher.init(Cipher.ENCRYPT_MODE, key());
++        byte[] sealed = cipher.doFinal(plain.getBytes(StandardCharsets.UTF_8));
++        Base64.Encoder base64 = Base64.getEncoder();
++        return base64.encodeToString(cipher.getIV()) + ":" + base64.encodeToString(sealed);
++    }
++
++    @Override
++    public String open(String text) throws GeneralSecurityException {
++        int split = text.indexOf(':');
++        if (split < 0) {
++            throw new GeneralSecurityException("Data akun rusak");
++        }
++        Base64.Decoder base64 = Base64.getDecoder();
++        Cipher cipher = Cipher.getInstance(TRANSFORMATION);
++        cipher.init(Cipher.DECRYPT_MODE, key(),
++                new GCMParameterSpec(128, base64.decode(text.substring(0, split))));
++        return new String(cipher.doFinal(base64.decode(text.substring(split + 1))),
++                StandardCharsets.UTF_8);
++    }
++
++    private static Key key() throws GeneralSecurityException {
++        KeyStore store = KeyStore.getInstance(PROVIDER);
++        try {
++            store.load(null);
++        } catch (IOException e) {
++            throw new GeneralSecurityException(e);
++        }
++        Key key = store.getKey(ALIAS, null);
++        if (key != null) {
++            return key;
++        }
++        KeyGenerator generator =
++                KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER);
++        generator.init(new KeyGenParameterSpec.Builder(ALIAS,
++                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
++                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
++                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
++                .setKeySize(256)
++                .build());
++        return generator.generateKey();
++    }
++}
+diff --git a/android/app/src/main/java/net/veloren/android/LaunchRequest.java b/android/app/src/main/java/net/veloren/android/LaunchRequest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..4c0daad097ad14d470d9d9e0a428612c0551b89e
+--- /dev/null
++++ b/android/app/src/main/java/net/veloren/android/LaunchRequest.java
+@@ -0,0 +1,47 @@
++package net.veloren.android;
++
++import java.io.File;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++
++/**
++ * What the game should open, written just before it starts. The game deletes the file as
++ * soon as it has read it (see {@code launcher_bridge.rs}).
++ */
++final class LaunchRequest {
++    private static final String NAME = "launch.txt";
++
++    static String solo() {
++        return "mode=solo\n";
++    }
++
++    /** The password may be empty: the game then asks for it itself. */
++    static String multiplayer(String server, String username, String password)
++            throws IOException {
++        return "mode=multiplayer\n"
++                + line("server", server.trim())
++                + line("username", username.trim())
++                + line("password", password);
++    }
++
++    private static String line(String key, String value) throws IOException {
++        if (value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0) {
++            throw new IOException("Isian akun tidak boleh lebih dari satu baris.");
++        }
++        return key + "=" + value + "\n";
++    }
++
++    static void write(File launcherDirectory, String request) throws IOException {
++        Files.writeAtomically(new File(launcherDirectory, NAME),
++                request.getBytes(StandardCharsets.UTF_8));
++    }
++
++    static void remove(File launcherDirectory) {
++        // Both are usually absent.
++        new File(launcherDirectory, NAME).delete();
++        new File(launcherDirectory, NAME + ".tmp").delete();
++    }
++
++    private LaunchRequest() {
++    }
++}
+diff --git a/android/app/src/main/java/net/veloren/android/LauncherActivity.java b/android/app/src/main/java/net/veloren/android/LauncherActivity.java
+index 08d58cadb4e1cabc6bf1a984675b5d9196d45d10..2783948cf2711fe552ba409a8fd4964c7ce59f59 100644
+--- a/android/app/src/main/java/net/veloren/android/LauncherActivity.java
++++ b/android/app/src/main/java/net/veloren/android/LauncherActivity.java
+@@ -17,12 +17,15 @@ import android.os.Bundle;
+ import android.os.Environment;
+ import android.os.Handler;
+ import android.os.Looper;
++import android.text.InputType;
+ import android.provider.OpenableColumns;
+ import android.provider.Settings;
+ import android.view.Gravity;
+ import android.view.View;
++import android.view.inputmethod.EditorInfo;
+ import android.widget.Button;
+ import android.widget.CheckBox;
++import android.widget.EditText;
+ import android.widget.FrameLayout;
+ import android.widget.LinearLayout;
+ import android.widget.ProgressBar;
+@@ -41,6 +44,7 @@ import java.io.InputStream;
+ import java.net.HttpURLConnection;
+ import java.net.URL;
+ import java.nio.charset.StandardCharsets;
++import java.security.GeneralSecurityException;
+ import java.security.MessageDigest;
+ import java.security.NoSuchAlgorithmException;
+ import java.util.ArrayList;
+@@ -48,8 +52,9 @@ import java.util.List;
+ import java.util.Locale;
+ 
+ /**
+- * First screen of the app: checks for updates, holds the player's choices (controls,
+- * resource packs, graphics) and starts the game.
++ * First screen of the app: checks for updates, holds the player's choices (account,
++ * controls, resource packs, graphics) and starts the game, directly in a server or a
++ * singleplayer world if asked to.
+  */
+ public class LauncherActivity extends Activity {
+     /** The weekly tag of the official repository is what the official server runs. */
+@@ -62,7 +67,13 @@ public class LauncherActivity extends Activity {
+     private static final int AUTO_START_SECONDS = 3;
+     private static final long SPARE_BYTES = 200L * 1024 * 1024;
+     private static final int PICK_PACK = 1;
+-    private static final String[] PAGES = {"Main", "Kontrol", "Resource Pack", "Grafis"};
++    private static final String[] PAGES =
++            {"Main", "Akun", "Kontrol", "Resource Pack", "Grafis"};
++    private static final int MAIN_PAGE = 0;
++    private static final int ACCOUNT_PAGE = 1;
++    private static final int CONTROLS_PAGE = 2;
++    private static final int PACKS_PAGE = 3;
++    private static final int GRAPHICS_PAGE = 4;
+ 
+     private final Handler handler = new Handler(Looper.getMainLooper());
+     private TextView status;
+@@ -95,6 +106,14 @@ public class LauncherActivity extends Activity {
+     private ControlEditor editor;
+     private final View[] pages = new View[PAGES.length];
+     private final Button[] tabs = new Button[PAGES.length];
++    private LinearLayout modeCard;
++    private LinearLayout accountPage;
++    private Accounts accounts;
++    /** The fields of the account page, while it is the one shown. */
++    private EditText serverField;
++    private EditText usernameField;
++    private EditText passwordField;
++    private CheckBox rememberField;
+     private LinearLayout controlsPage;
+     private LinearLayout packsPage;
+     private LinearLayout graphicsPage;
+@@ -115,6 +134,10 @@ public class LauncherActivity extends Activity {
+         installedCode = readInstalledCode();
+         installedSigner = readInstalledSigner();
+         launcherDirectory = new File(getFilesDir(), "launcher");
++        // A request the game never picked up must not keep a password on disk.
++        LaunchRequest.remove(launcherDirectory);
++        accounts = new Accounts(new KeystoreVault.Preferences(
++                getSharedPreferences("account", MODE_PRIVATE)), new KeystoreVault());
+         config = LauncherConfig.load(launcherDirectory);
+         saveConfig();
+         packs = new ResourcePacks(launcherDirectory);
+@@ -141,6 +164,7 @@ public class LauncherActivity extends Activity {
+ 
+     @Override
+     protected void onPause() {
++        storeAccountFields();
+         resumed = false;
+         handler.removeCallbacksAndMessages(null);
+         super.onPause();
+@@ -158,8 +182,9 @@ public class LauncherActivity extends Activity {
+     public void onBackPressed() {
+         if (editor != null) {
+             closeEditor();
+-        } else if (pages[0] != null && pages[0].getVisibility() != View.VISIBLE) {
+-            showPage(0);
++        } else if (pages[MAIN_PAGE] != null
++                && pages[MAIN_PAGE].getVisibility() != View.VISIBLE) {
++            showPage(MAIN_PAGE);
+         } else {
+             super.onBackPressed();
+         }
+@@ -179,7 +204,9 @@ public class LauncherActivity extends Activity {
+             toast("Tunggu, resource pack sedang disiapkan.");
+             return;
+         }
+-        if (!saveConfig()) {
++        storeAccountFields();
++        if (!saveConfig() || !writeLaunchRequest()) {
++            stopCountdown();
+             return;
+         }
+         generation++;
+@@ -188,6 +215,30 @@ public class LauncherActivity extends Activity {
+         finish();
+     }
+ 
++    /** Tells the game what to open. Returns false if that is not possible yet. */
++    private boolean writeLaunchRequest() {
++        boolean multiplayer = LauncherConfig.PLAY_MULTIPLAYER.equals(config.playMode);
++        if (multiplayer && accounts.username().isEmpty()) {
++            toast("Isi nama pengguna di menu Akun dulu.");
++            showPage(ACCOUNT_PAGE);
++            return false;
++        }
++        try {
++            if (multiplayer) {
++                LaunchRequest.write(launcherDirectory, LaunchRequest.multiplayer(
++                        config.server, accounts.username(), accounts.password()));
++            } else if (LauncherConfig.PLAY_SOLO.equals(config.playMode)) {
++                LaunchRequest.write(launcherDirectory, LaunchRequest.solo());
++            } else {
++                LaunchRequest.remove(launcherDirectory);
++            }
++            return true;
++        } catch (IOException e) {
++            toast("Game tidak bisa disiapkan: " + e.getMessage());
++            return false;
++        }
++    }
++
+     private boolean saveConfig() {
+         try {
+             config.save(launcherDirectory);
+@@ -231,11 +282,13 @@ public class LauncherActivity extends Activity {
+                 new LinearLayout.LayoutParams(dp(170), LinearLayout.LayoutParams.MATCH_PARENT));
+ 
+         FrameLayout content = new FrameLayout(this);
++        accountPage = Widgets.column(this);
+         controlsPage = Widgets.column(this);
+         packsPage = Widgets.column(this);
+         graphicsPage = Widgets.column(this);
+         LinearLayout mainPage = buildMainPage();
+-        LinearLayout[] columns = {mainPage, controlsPage, packsPage, graphicsPage};
++        LinearLayout[] columns =
++                {mainPage, accountPage, controlsPage, packsPage, graphicsPage};
+         for (int index = 0; index < columns.length; index++) {
+             columns[index].setPadding(dp(18), dp(14), dp(18), dp(14));
+             ScrollView scroll = new ScrollView(this);
+@@ -251,15 +304,23 @@ public class LauncherActivity extends Activity {
+     }
+ 
+     private void showPage(int page) {
++        storeAccountFields();
++        // Only the visible account page has fields worth reading.
++        serverField = null;
++        accountPage.removeAllViews();
+         for (int index = 0; index < PAGES.length; index++) {
+             pages[index].setVisibility(index == page ? View.VISIBLE : View.GONE);
+             Widgets.highlight(tabs[index], index == page);
+         }
+-        if (page == 1) {
++        if (page == MAIN_PAGE) {
++            refreshMode();
++        } else if (page == ACCOUNT_PAGE) {
++            refreshAccount();
++        } else if (page == CONTROLS_PAGE) {
+             refreshControls();
+-        } else if (page == 2) {
++        } else if (page == PACKS_PAGE) {
+             refreshPacks();
+-        } else if (page == 3) {
++        } else if (page == GRAPHICS_PAGE) {
+             refreshGraphics();
+         }
+     }
+@@ -290,6 +351,10 @@ public class LauncherActivity extends Activity {
+         Widgets.add(card, buttons);
+         Widgets.addWide(page, card);
+ 
++        modeCard = Widgets.card(this);
++        modeCard.setGravity(Gravity.CENTER_HORIZONTAL);
++        Widgets.addWide(page, modeCard);
++
+         Button play = Widgets.button(this, "▶  MAIN", this::startGame);
+         play.setTextSize(24);
+         Widgets.highlight(play, true);
+@@ -311,6 +376,116 @@ public class LauncherActivity extends Activity {
+         return page;
+     }
+ 
++    private void refreshMode() {
++        modeCard.removeAllViews();
++        LinearLayout row = Widgets.row(this);
++        row.setGravity(Gravity.CENTER);
++        mode(row, "Menu game", LauncherConfig.PLAY_MENU);
++        mode(row, "Multiplayer", LauncherConfig.PLAY_MULTIPLAYER);
++        mode(row, "Solo", LauncherConfig.PLAY_SOLO);
++        Widgets.add(modeCard, row);
++        String explanation;
++        if (LauncherConfig.PLAY_MULTIPLAYER.equals(config.playMode)) {
++            explanation = accounts.username().isEmpty()
++                    ? "Isi akun di menu Akun."
++                    : "Langsung masuk ke " + config.server + " sebagai " + accounts.username()
++                            + (accounts.hasPassword() ? "." : ". Password ditanyakan game.");
++        } else if (LauncherConfig.PLAY_SOLO.equals(config.playMode)) {
++            explanation = "Langsung membuka dunia sendiri tanpa internet. Berat: butuh "
++                    + "banyak RAM dan waktu muat lama.";
++        } else {
++            explanation = "Membuka menu utama game seperti biasa.";
++        }
++        TextView text = Widgets.text(this, explanation, 12, Widgets.MUTED);
++        text.setGravity(Gravity.CENTER);
++        Widgets.addWide(modeCard, text);
++    }
++
++    private void mode(LinearLayout row, String label, String value) {
++        choice(row, label, config.playMode.equals(value), () -> {
++            stopCountdown();
++            config.playMode = value;
++            saveConfig();
++            refreshMode();
++        });
++    }
++
++    // Account page
++
++    private void refreshAccount() {
++        accountPage.removeAllViews();
++        LinearLayout card = choiceCard("Akun multiplayer",
++                "Dipakai saat memilih Multiplayer di halaman Main. Password disimpan "
++                        + "terenkripsi di HP ini dan hanya dikirim otomatis ke server login "
++                        + "resmi (auth.veloren.net).");
++        serverField = field(card, "Alamat server", InputType.TYPE_CLASS_TEXT
++                | InputType.TYPE_TEXT_VARIATION_URI);
++        serverField.setText(config.server);
++        usernameField = field(card, "Nama pengguna", InputType.TYPE_CLASS_TEXT
++                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
++        usernameField.setText(accounts.username());
++        passwordField = field(card, accounts.hasPassword()
++                ? "Password tersimpan (isi untuk mengganti)" : "Password",
++                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
++        rememberField = new CheckBox(this);
++        rememberField.setText("Ingat password di HP ini");
++        rememberField.setTextColor(Widgets.MUTED);
++        rememberField.setChecked(accounts.remember());
++        Widgets.add(card, rememberField);
++
++        LinearLayout row = Widgets.row(this);
++        Button save = Widgets.button(this, "Simpan", () -> {
++            if (storeAccountFields()) {
++                toast("Akun disimpan.");
++                showPage(MAIN_PAGE);
++            }
++        });
++        Widgets.highlight(save, true);
++        Widgets.add(row, save);
++        Widgets.add(row, Widgets.button(this, "Hapus akun", () -> {
++            accounts.clear();
++            config.server = LauncherConfig.DEFAULT_SERVER;
++            saveConfig();
++            serverField = null;
++            refreshAccount();
++        }));
++        Widgets.add(card, row);
++        Widgets.addWide(accountPage, card);
++    }
++
++    private EditText field(LinearLayout parent, String hint, int type) {
++        EditText view = new EditText(this);
++        view.setHint(hint);
++        view.setHintTextColor(Widgets.MUTED);
++        view.setTextColor(Widgets.TEXT);
++        view.setTextSize(16);
++        view.setSingleLine(true);
++        view.setInputType(type);
++        // In landscape the keyboard brings its own full screen box, so what is typed
++        // stays visible (a full screen window is not resized around the keyboard).
++        view.setImeOptions(EditorInfo.IME_ACTION_DONE);
++        Widgets.addWide(parent, view);
++        return view;
++    }
++
++    /** Saves what is in the account fields. Returns false if saving failed. */
++    private boolean storeAccountFields() {
++        if (serverField == null) {
++            return true;
++        }
++        String server = serverField.getText().toString().trim();
++        config.server = server.isEmpty() ? LauncherConfig.DEFAULT_SERVER : server;
++        saveConfig();
++        try {
++            accounts.save(usernameField.getText().toString().trim(),
++                    passwordField.getText().toString(), rememberField.isChecked());
++            return true;
++        } catch (GeneralSecurityException e) {
++            toast("Password tidak bisa disimpan dengan aman: " + e.getMessage());
++            return false;
++        }
++    }
++
+     // Controls page
+ 
+     private void refreshControls() {
+@@ -777,7 +952,7 @@ public class LauncherActivity extends Activity {
+     private void upToDate() {
+         // Do not leave for the game while the player is busy elsewhere in the launcher.
+         if (!config.autoStart || packsBusy || editor != null
+-                || pages[0].getVisibility() != View.VISIBLE) {
++                || pages[MAIN_PAGE].getVisibility() != View.VISIBLE) {
+             show("Sudah versi terbaru", "", button("Cek lagi", this::checkForUpdate));
+             return;
+         }
+diff --git a/android/app/src/main/java/net/veloren/android/LauncherConfig.java b/android/app/src/main/java/net/veloren/android/LauncherConfig.java
+index 307a1ade16a9a11b457301c78b9135ee620925bb..482f71b9682103c9b91e817b2145835b13e177af 100644
+--- a/android/app/src/main/java/net/veloren/android/LauncherConfig.java
++++ b/android/app/src/main/java/net/veloren/android/LauncherConfig.java
+@@ -102,12 +102,12 @@ final class LauncherConfig {
+         }
+         fixed(all, "slotpage", "6-10", 0.089f);
+         String[][] optional = {
+-            {"sneak", "Jongkok"}, {"chat", "Chat"}, {"map", "Peta"}, {"swap", "Ganti"},
++            {"sneak", "Jongkok"}, {"chat", "Log chat"}, {"map", "Peta"}, {"swap", "Ganti"},
+             {"draw", "Senjata"}, {"block", "Tangkis"}, {"lantern", "Lampu"},
+             {"glide", "Terbang"}, {"mount", "Naik"}, {"trade", "Dagang"}, {"stay", "Diam"},
+             {"sit", "Duduk"}, {"crawl", "Rayap"}, {"dance", "Joget"}, {"greet", "Sapa"},
+             {"zoomin", "Zoom +"}, {"zoomout", "Zoom -"}, {"zoomlock", "Kunci zoom"},
+-            {"type", "Ketik"}, {"crafting", "Craft"}, {"social", "Sosial"},
++            {"type", "Chat"}, {"crafting", "Craft"}, {"social", "Sosial"},
+             {"autowalk", "Jalan auto"}, {"walk", "Pelan"}, {"camera", "Kamera"},
+             {"select", "Target"}, {"accept", "Terima"}, {"decline", "Tolak"},
+         };
+@@ -144,6 +144,17 @@ final class LauncherConfig {
+     /** "original", "brick" or "pixel". */
+     String blockStyle = "original";
+ 
++    static final String PLAY_MENU = "menu";
++    static final String PLAY_MULTIPLAYER = "multiplayer";
++    static final String PLAY_SOLO = "solo";
++    static final String DEFAULT_SERVER = "server.veloren.net";
++    /** Where the MAIN button leads. */
++    String playMode = PLAY_MENU;
++    String server = DEFAULT_SERVER;
++
++    /** Version 2 put the button that opens the keyboard where the chat log toggle was. */
++    private static final String LAYOUT_VERSION = "2";
++
+     /** A fresh configuration: the Minecraft-like layout. */
+     static LauncherConfig defaults() {
+         LauncherConfig config = new LauncherConfig();
+@@ -168,7 +179,7 @@ final class LauncherConfig {
+         put("state", 'R', 0.38f, 0.28f, 1);
+         put("diary", 'C', -0.24f, 0.09f, 1);
+         // Optional buttons are larger; scaled to the size of the other menu buttons.
+-        put("chat", 'C', -0.12f, 0.09f, 0.65f);
++        put("type", 'C', -0.12f, 0.09f, 0.65f);
+         put("menu", 'C', 0, 0.09f, 1);
+         put("extra", 'C', 0.12f, 0.09f, 1);
+         put("more", 'C', 0.24f, 0.09f, 1);
+@@ -189,9 +200,22 @@ final class LauncherConfig {
+         spots.put(id, new Spot(anchor, offset, row, scale, true));
+     }
+ 
++    /** Brings a layout saved by an earlier launcher up to date. */
++    void upgradeLayout() {
++        if (LAYOUT_MINECRAFT.equals(layout)) {
++            // Never edited by the player: take the current preset.
++            useMinecraftLayout();
++        } else if (spots.containsKey("chat") && !spots.containsKey("type")) {
++            spots.put("type", spots.remove("chat"));
++        }
++    }
++
+     String serialize() {
+         StringBuilder text = new StringBuilder("# Ditulis oleh launcher Veloren\n");
+         line(text, "layout", layout);
++        line(text, "layout.version", LAYOUT_VERSION);
++        line(text, "play.mode", playMode);
++        line(text, "play.server", server);
+         line(text, "autostart", autoStart ? "1" : "0");
+         line(text, "movement", dpad ? "dpad" : "joystick");
+         line(text, "opacity", decimal(opacity));
+@@ -240,6 +264,16 @@ final class LauncherConfig {
+                     case "layout":
+                         config.layout = value;
+                         break;
++                    case "play.mode":
++                        if (value.matches("menu|multiplayer|solo")) {
++                            config.playMode = value;
++                        }
++                        break;
++                    case "play.server":
++                        if (!value.isEmpty()) {
++                            config.server = value;
++                        }
++                        break;
+                     case "autostart":
+                         config.autoStart = !value.equals("0");
+                         break;
+@@ -289,7 +323,12 @@ final class LauncherConfig {
+             return defaults();
+         }
+         try {
+-            return parse(new String(Files.read(file), StandardCharsets.UTF_8));
++            String text = new String(Files.read(file), StandardCharsets.UTF_8);
++            LauncherConfig config = parse(text);
++            if (!text.contains("\nlayout.version=")) {
++                config.upgradeLayout();
++            }
++            return config;
+         } catch (IOException e) {
+             return defaults();
+         }
+diff --git a/android/app/src/main/java/net/veloren/android/TextBridge.java b/android/app/src/main/java/net/veloren/android/TextBridge.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..a0e8b574c4a2c45efd7fbce3d8cd738696081548
+--- /dev/null
++++ b/android/app/src/main/java/net/veloren/android/TextBridge.java
+@@ -0,0 +1,41 @@
++package net.veloren.android;
++
++import java.io.File;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++
++/**
++ * The activity's side of the keyboard files (the game's side is {@code launcher_bridge.rs}):
++ * the game creates {@code ime/request}, the activity answers in {@code ime/reply}.
++ */
++final class TextBridge {
++    private final File request;
++    private final File reply;
++
++    TextBridge(File launcherDirectory) {
++        File directory = new File(launcherDirectory, "ime");
++        request = new File(directory, "request");
++        reply = new File(directory, "reply");
++    }
++
++    /** Whether the game is waiting for text. It removes the request to take it back. */
++    boolean wanted() {
++        return request.isFile();
++    }
++
++    void send(String line) throws IOException {
++        answer("send\n" + line.replace('\r', ' ').replace('\n', ' '));
++    }
++
++    void cancel() throws IOException {
++        answer("cancel");
++    }
++
++    private void answer(String text) throws IOException {
++        // First, so that the same request is never shown twice.
++        if (!request.delete()) {
++            return;
++        }
++        Files.writeAtomically(reply, text.getBytes(StandardCharsets.UTF_8));
++    }
++}
+diff --git a/android/app/src/main/java/net/veloren/android/VelorenGameActivity.java b/android/app/src/main/java/net/veloren/android/VelorenGameActivity.java
+index 337ae68b94281d1109e70486d90327e8686c5c60..859a709ce7ab97267aa972eb263fd18c77486cad 100644
+--- a/android/app/src/main/java/net/veloren/android/VelorenGameActivity.java
++++ b/android/app/src/main/java/net/veloren/android/VelorenGameActivity.java
+@@ -1,19 +1,166 @@
+ package net.veloren.android;
+ 
++import android.app.Dialog;
+ import android.app.NativeActivity;
++import android.content.Context;
++import android.graphics.drawable.ColorDrawable;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.Looper;
+ import android.os.Process;
++import android.text.InputType;
++import android.view.Gravity;
++import android.view.KeyEvent;
++import android.view.ViewGroup;
++import android.view.Window;
++import android.view.WindowManager;
++import android.view.inputmethod.EditorInfo;
++import android.view.inputmethod.InputMethodManager;
++import android.widget.Button;
++import android.widget.EditText;
++import android.widget.LinearLayout;
++import android.widget.Toast;
++
++import java.io.File;
++import java.io.IOException;
+ 
+ /**
+  * The game itself. It runs in its own process (see the manifest) which is ended together
+  * with the activity: the native event loop cannot be started twice in one process.
++ *
++ * <p>A NativeActivity gets no text from the soft keyboard, so while the game wants text
++ * (see {@link TextBridge}) a normal Android text field is shown on top of it.
+  */
+ public class VelorenGameActivity extends NativeActivity {
++    private static final long POLL_MILLIS = 150;
++
++    private final Handler handler = new Handler(Looper.getMainLooper());
++    private final Runnable poll = new Runnable() {
++        @Override
++        public void run() {
++            followGame();
++            handler.postDelayed(this, POLL_MILLIS);
++        }
++    };
++    private TextBridge bridge;
++    private Dialog textDialog;
++
++    @Override
++    protected void onCreate(Bundle savedState) {
++        super.onCreate(savedState);
++        bridge = new TextBridge(new File(getFilesDir(), "launcher"));
++    }
++
++    @Override
++    protected void onResume() {
++        super.onResume();
++        handler.post(poll);
++    }
++
++    @Override
++    protected void onPause() {
++        handler.removeCallbacks(poll);
++        super.onPause();
++    }
++
+     @Override
+     protected void onDestroy() {
++        handler.removeCallbacks(poll);
++        closeTextDialog();
+         boolean finishing = isFinishing();
+         super.onDestroy();
+         if (finishing) {
+             Process.killProcess(Process.myPid());
+         }
+     }
++
++    private void followGame() {
++        boolean wanted = bridge.wanted();
++        if (wanted && textDialog == null) {
++            showTextDialog();
++        } else if (!wanted && textDialog != null) {
++            closeTextDialog();
++        }
++    }
++
++    private void showTextDialog() {
++        Dialog dialog = new Dialog(this, android.R.style.Theme_Material_Dialog_NoActionBar);
++        LinearLayout row = new LinearLayout(this);
++        row.setGravity(Gravity.CENTER_VERTICAL);
++        int padding = Math.round(8 * getResources().getDisplayMetrics().density);
++        row.setPadding(padding, padding, padding, padding);
++
++        EditText field = new EditText(this);
++        field.setSingleLine(true);
++        field.setHint("Tulis di sini");
++        field.setInputType(InputType.TYPE_CLASS_TEXT);
++        // Without this the keyboard covers the whole game in landscape.
++        field.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
++        field.setOnEditorActionListener((view, action, event) -> {
++            boolean enter = event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
++                    && event.getAction() == KeyEvent.ACTION_DOWN;
++            if (action == EditorInfo.IME_ACTION_SEND || enter) {
++                answer(field.getText().toString());
++                return true;
++            }
++            return false;
++        });
++
++        Button close = new Button(this);
++        close.setText("✕");
++        close.setOnClickListener(view -> answer(null));
++        Button send = new Button(this);
++        send.setText("Kirim");
++        send.setOnClickListener(view -> answer(field.getText().toString()));
++
++        row.addView(close);
++        row.addView(field, new LinearLayout.LayoutParams(
++                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
++        row.addView(send);
++        dialog.setContentView(row);
++        // A stray tap on the game must not throw the text away; Back still closes.
++        dialog.setCanceledOnTouchOutside(false);
++        dialog.setOnCancelListener(cancelled -> answer(null));
++
++        Window window = dialog.getWindow();
++        window.setBackgroundDrawable(new ColorDrawable(0xF0202020));
++        window.setGravity(Gravity.TOP);
++        window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
++        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
++                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
++        textDialog = dialog;
++        dialog.show();
++        window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
++                ViewGroup.LayoutParams.WRAP_CONTENT);
++        field.requestFocus();
++        // Some keyboards ignore the window flag; ask again once the field is on screen.
++        field.postDelayed(() -> {
++            InputMethodManager keyboard =
++                    (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
++            keyboard.showSoftInput(field, InputMethodManager.SHOW_IMPLICIT);
++        }, 100);
++    }
++
++    /** Hands the typed line to the game; null means the player closed the field. */
++    private void answer(String line) {
++        try {
++            if (line == null) {
++                bridge.cancel();
++            } else {
++                bridge.send(line);
++            }
++        } catch (IOException e) {
++            Toast.makeText(this, "Teks tidak terkirim: " + e.getMessage(), Toast.LENGTH_LONG)
++                    .show();
++        }
++        closeTextDialog();
++    }
++
++    private void closeTextDialog() {
++        if (textDialog != null) {
++            Dialog dialog = textDialog;
++            textDialog = null;
++            dialog.dismiss();
++        }
++    }
+ }
+diff --git a/assets/voxygen/i18n/en/hud/misc.ftl b/assets/voxygen/i18n/en/hud/misc.ftl
+index a4196e5c525e4a96e53522ecca8c7a0c94e082d1..dad20a2990005fe30a72a6ade577e1158c0925c7 100644
+--- a/assets/voxygen/i18n/en/hud/misc.ftl
++++ b/assets/voxygen/i18n/en/hud/misc.ftl
+@@ -146,14 +146,14 @@ hud-touch-greet = Greet
+ hud-touch-respawn = Respawn
+ hud-touch-more = More
+ hud-touch-less = Less
+-hud-touch-chat = Chat
++hud-touch-chat = Log
+ 
+ hud-touch-map = Map
+ hud-touch-swap = Swap weapons
+ hud-touch-extra = Extra
+ hud-touch-down = Down
+ hud-touch-giveup = Give up
+-hud-touch-type = Type
++hud-touch-type = Chat
+ hud-touch-crafting = Craft
+ hud-touch-social = Social
+ hud-touch-autowalk = Auto walk
+diff --git a/voxygen/src/hud/mod.rs b/voxygen/src/hud/mod.rs
+index 128194afcf80059a30a7c83b391aeca72bf421b8..54bcff5971735cfbac42dc3b8111d80428b7ffaa 100755
+--- a/voxygen/src/hud/mod.rs
++++ b/voxygen/src/hud/mod.rs
+@@ -1412,9 +1412,12 @@ pub struct Hud {
+     /// Which grids and skill slots the phone's touch buttons currently show.
+     #[cfg(target_os = "android")]
+     touch_view: touch_buttons::View,
+-    /// Whether the soft keyboard was last requested for the chat input.
++    /// Asks Android for text when a text field gets the focus.
+     #[cfg(target_os = "android")]
+-    ime_allowed: bool,
++    text_entry: crate::launcher_bridge::TextEntry<conrod_core::widget::Id>,
++    /// The chat's text field, the only one where typed text is sent with Return.
++    #[cfg(target_os = "android")]
++    chat_input: Option<conrod_core::widget::Id>,
+ }
+ 
+ impl Hud {
+@@ -1549,7 +1552,9 @@ impl Hud {
+             #[cfg(target_os = "android")]
+             touch_view: Default::default(),
+             #[cfg(target_os = "android")]
+-            ime_allowed: false,
++            text_entry: crate::launcher_bridge::TextEntry::new(crate::launcher_bridge::keyboard()),
++            #[cfg(target_os = "android")]
++            chat_input: None,
+         }
+     }
+ 
+@@ -3983,6 +3988,10 @@ impl Hud {
+                     },
+                     chat::Event::Focus(focus_id) => {
+                         self.to_focus = Some(Some(focus_id));
++                        #[cfg(target_os = "android")]
++                        {
++                            self.chat_input = Some(focus_id);
++                        }
+                     },
+                     chat::Event::ChangeChatTab(tab) => {
+                         events.push(Event::SettingsChange(ChatChange::ChangeChatTab(tab).into()));
+@@ -5120,6 +5129,37 @@ impl Hud {
+     /// Checks if a TextEdit widget has the keyboard captured.
+     fn typing(&self) -> bool { Hud::is_captured::<widget::TextEdit>(&self.ui.ui) }
+ 
++    /// Feeds the text typed in Android's field to the widgets, as key events.
++    #[cfg(target_os = "android")]
++    fn maintain_text_entry(&mut self) {
++        use crate::launcher_bridge::Step;
++        use conrod_core::{event::Input, input};
++
++        let focused = self
++            .typing()
++            .then(|| self.ui.widget_capturing_keyboard())
++            .flatten();
++        match self.text_entry.step(focused) {
++            Step::Nothing => {},
++            Step::Type(field, text) => {
++                self.ui.focus_widget(Some(field));
++                self.ui.ui.handle_event(Input::Text(text));
++            },
++            // Elsewhere (search boxes) Return would only add a line break.
++            Step::Submit(field) if self.chat_input != Some(field) => {},
++            Step::Submit(field) => {
++                self.ui.focus_widget(Some(field));
++                let key = input::Button::Keyboard(input::Key::Return);
++                self.ui.ui.handle_event(Input::Press(key));
++                self.ui.ui.handle_event(Input::Release(key));
++            },
++            Step::Leave => {
++                self.ui.focus_widget(None);
++                self.force_chat = false;
++            },
++        }
++    }
++
+     /// Checks if a widget of type `W` has captured the keyboard
+     fn is_captured<W: Widget>(ui: &conrod_core::Ui) -> bool {
+         if let Some(id) = ui.global_input().current.widget_capturing_keyboard {
+@@ -5610,16 +5650,9 @@ impl Hud {
+             interactable_map,
+         );
+ 
+-        // Show the soft keyboard while the chat input has focus. Only on change,
+-        // so the keyboard isn't re-requested every frame.
++        // Text for the chat and other fields comes from an Android text field.
+         #[cfg(target_os = "android")]
+-        {
+-            let typing = self.typing();
+-            if typing != self.ime_allowed {
+-                self.ime_allowed = typing;
+-                global_state.window.window().set_ime_allowed(typing);
+-            }
+-        }
++        self.maintain_text_entry();
+         let camera::Dependents {
+             view_mat, proj_mat, ..
+         } = camera.dependents();
+diff --git a/voxygen/src/launcher_bridge.rs b/voxygen/src/launcher_bridge.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..185d7ff485245c7b3b120cd7dd51dcca7f384730
+--- /dev/null
++++ b/voxygen/src/launcher_bridge.rs
+@@ -0,0 +1,389 @@
++//! What the Android launcher and the running game tell each other through files in
++//! `<app files>/launcher`:
++//!
++//! * `launch.txt`: what to open when the game starts (and the account to log in
++//!   with). It is deleted as soon as it has been read.
++//! * `ime/request` and `ime/reply`: the keyboard. The game asks for text, the
++//!   activity shows an Android text field and writes back what was typed. (A
++//!   NativeActivity cannot receive text from a soft keyboard by itself.)
++
++use std::{
++    path::{Path, PathBuf},
++    sync::{Mutex, OnceLock},
++};
++
++const LAUNCH_FILE: &str = "launch.txt";
++const KEYBOARD_DIR: &str = "ime";
++const REQUEST_FILE: &str = "request";
++const REPLY_FILE: &str = "reply";
++
++/// The only server a password from the launcher is ever sent to.
++pub const OFFICIAL_AUTH_SERVER: &str = "https://auth.veloren.net";
++
++#[derive(Clone, PartialEq, Eq)]
++pub struct Account {
++    pub username: String,
++    /// Empty when the player did not give one to the launcher.
++    pub password: String,
++}
++
++// Written by hand so that the password cannot end up in a log.
++impl std::fmt::Debug for Account {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("Account")
++            .field("username", &self.username)
++            .finish_non_exhaustive()
++    }
++}
++
++/// What the launcher can answer to a server's login request.
++#[derive(Clone, PartialEq, Eq)]
++pub enum Answer {
++    Username(String),
++    UsernamePassword(String, String),
++}
++
++impl Account {
++    /// `None` leaves the question to the game's own login prompt. A server that
++    /// names an authentication server other than the official one never gets
++    /// the password automatically.
++    pub fn answer(&self, auth_server: Option<&str>) -> Option<Answer> {
++        if self.username.is_empty() {
++            return None;
++        }
++        match auth_server {
++            None => Some(Answer::Username(self.username.clone())),
++            Some(server) if server == OFFICIAL_AUTH_SERVER && !self.password.is_empty() => Some(
++                Answer::UsernamePassword(self.username.clone(), self.password.clone()),
++            ),
++            Some(_) => None,
++        }
++    }
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum Launch {
++    Multiplayer { server: String, account: Account },
++    Singleplayer,
++}
++
++impl Launch {
++    pub fn parse(text: &str) -> Option<Self> {
++        let (mut mode, mut server, mut username, mut password) = ("", "", "", "");
++        for line in text.lines() {
++            // Not trimmed: spaces can be part of a password.
++            match line.split_once('=') {
++                Some(("mode", value)) => mode = value,
++                Some(("server", value)) => server = value.trim(),
++                Some(("username", value)) => username = value.trim(),
++                Some(("password", value)) => password = value,
++                _ => {},
++            }
++        }
++        match mode {
++            "solo" => Some(Self::Singleplayer),
++            "multiplayer" if !server.is_empty() => Some(Self::Multiplayer {
++                server: server.to_owned(),
++                account: Account {
++                    username: username.to_owned(),
++                    password: password.to_owned(),
++                },
++            }),
++            _ => None,
++        }
++    }
++}
++
++static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
++static LAUNCH: Mutex<Option<Launch>> = Mutex::new(None);
++
++/// Reads the launcher's request from `dir` and removes the file, because it may
++/// hold a password. Also forgets keyboard messages of an earlier run.
++pub fn read_launch(dir: &Path) -> Option<Launch> {
++    Keyboard::new(dir).close();
++    let path = dir.join(LAUNCH_FILE);
++    let text = std::fs::read_to_string(&path).ok();
++    if let Err(error) = std::fs::remove_file(&path)
++        && error.kind() != std::io::ErrorKind::NotFound
++    {
++        tracing::warn!(?error, "Could not remove the launch request");
++    }
++    text.as_deref().and_then(Launch::parse)
++}
++
++/// Called once at startup with the launcher's folder.
++pub fn start(dir: &Path) {
++    let _ = DIRECTORY.set(dir.to_owned());
++    let launch = read_launch(dir);
++    if let Ok(mut stored) = LAUNCH.lock() {
++        *stored = launch;
++    }
++}
++
++/// The launcher's request, only the first time it is asked for.
++pub fn take_launch() -> Option<Launch> { LAUNCH.lock().ok().and_then(|mut stored| stored.take()) }
++
++/// The keyboard of this run, if there is a launcher folder.
++pub fn keyboard() -> Option<Keyboard> { DIRECTORY.get().map(|dir| Keyboard::new(dir)) }
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum Reply {
++    Send(String),
++    Cancel,
++}
++
++/// The game's side of the keyboard files.
++#[derive(Clone, Debug)]
++pub struct Keyboard {
++    dir: PathBuf,
++}
++
++impl Keyboard {
++    pub fn new(launcher_dir: &Path) -> Self {
++        Self {
++            dir: launcher_dir.join(KEYBOARD_DIR),
++        }
++    }
++
++    /// Asks the activity for a line of text.
++    pub fn open(&self) -> std::io::Result<()> {
++        std::fs::create_dir_all(&self.dir)?;
++        self.close();
++        std::fs::write(self.dir.join(REQUEST_FILE), "1")
++    }
++
++    /// The answer, once there is one.
++    pub fn poll(&self) -> Option<Reply> {
++        let text = std::fs::read_to_string(self.dir.join(REPLY_FILE)).ok()?;
++        self.close();
++        Some(match text.split_once('\n') {
++            Some(("send", line)) => Reply::Send(line.replace(['\r', '\n'], " ")),
++            _ => Reply::Cancel,
++        })
++    }
++
++    /// Withdraws a request and drops any answer.
++    pub fn close(&self) {
++        // Missing files are the normal case.
++        let _ = std::fs::remove_file(self.dir.join(REQUEST_FILE));
++        let _ = std::fs::remove_file(self.dir.join(REPLY_FILE));
++    }
++}
++
++/// What the HUD has to do with its focused text field `T`.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum Step<T> {
++    Nothing,
++    /// Focus the field and type this into it.
++    Type(T, String),
++    /// Focus the field and press Return.
++    Submit(T),
++    /// Leave the field.
++    Leave,
++}
++
++#[derive(Debug)]
++enum State<T> {
++    Idle,
++    Waiting(T),
++    Typed(T),
++    Submitted,
++}
++
++/// Drives the keyboard from the HUD's text focus, one step per frame so that the
++/// widgets see the text before the Return key.
++#[derive(Debug)]
++pub struct TextEntry<T> {
++    keyboard: Option<Keyboard>,
++    state: State<T>,
++    was_focused: bool,
++}
++
++impl<T: Copy> TextEntry<T> {
++    pub fn new(keyboard: Option<Keyboard>) -> Self {
++        Self {
++            keyboard,
++            state: State::Idle,
++            was_focused: false,
++        }
++    }
++
++    /// `focused` is the text field that has the keyboard focus right now.
++    pub fn step(&mut self, focused: Option<T>) -> Step<T> {
++        let Some(keyboard) = &self.keyboard else {
++            return Step::Nothing;
++        };
++        match self.state {
++            State::Idle => {
++                if let Some(field) = focused
++                    && !self.was_focused
++                {
++                    match keyboard.open() {
++                        Ok(()) => self.state = State::Waiting(field),
++                        Err(error) => tracing::warn!(?error, "Could not ask for the keyboard"),
++                    }
++                }
++                self.was_focused = focused.is_some();
++                Step::Nothing
++            },
++            // The focus is ignored here: Android's text field takes the window
++            // focus away from the game.
++            State::Waiting(field) => match keyboard.poll() {
++                None => Step::Nothing,
++                Some(Reply::Send(text)) if !text.is_empty() => {
++                    self.state = State::Typed(field);
++                    Step::Type(field, text)
++                },
++                Some(_) => self.leave(),
++            },
++            State::Typed(field) => {
++                self.state = State::Submitted;
++                Step::Submit(field)
++            },
++            State::Submitted => self.leave(),
++        }
++    }
++
++    fn leave(&mut self) -> Step<T> {
++        self.state = State::Idle;
++        // Do not ask again before the field has lost the focus once.
++        self.was_focused = true;
++        Step::Leave
++    }
++}
++
++impl<T> Drop for TextEntry<T> {
++    fn drop(&mut self) {
++        if let (Some(keyboard), State::Waiting(_)) = (&self.keyboard, &self.state) {
++            keyboard.close();
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn folder(name: &str) -> PathBuf {
++        let dir = std::env::temp_dir().join(format!("bridge-{name}-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        std::fs::create_dir_all(&dir).unwrap();
++        dir
++    }
++
++    fn account(password: &str) -> Account {
++        Account {
++            username: "kazu".to_owned(),
++            password: password.to_owned(),
++        }
++    }
++
++    #[test]
++    fn parses_requests() {
++        assert_eq!(Launch::parse("mode=solo\n"), Some(Launch::Singleplayer));
++        assert_eq!(
++            Launch::parse(
++                "mode=multiplayer\nserver= server.veloren.net \nusername=kazu\npassword= a=b #c \n"
++            ),
++            Some(Launch::Multiplayer {
++                server: "server.veloren.net".to_owned(),
++                account: account(" a=b #c "),
++            })
++        );
++        assert_eq!(Launch::parse("mode=multiplayer\nusername=kazu\n"), None);
++        assert_eq!(Launch::parse("mode=menu\n"), None);
++        assert_eq!(Launch::parse(""), None);
++    }
++
++    #[test]
++    fn the_request_is_read_once_and_removed() {
++        let dir = folder("launch");
++        std::fs::write(dir.join(LAUNCH_FILE), "mode=solo\n").unwrap();
++        assert_eq!(read_launch(&dir), Some(Launch::Singleplayer));
++        assert!(!dir.join(LAUNCH_FILE).exists());
++        assert_eq!(read_launch(&dir), None);
++        std::fs::remove_dir_all(dir).unwrap();
++    }
++
++    #[test]
++    fn the_password_only_goes_to_the_official_auth_server() {
++        let with = account("secret");
++        assert!(
++            with.answer(Some(OFFICIAL_AUTH_SERVER))
++                == Some(Answer::UsernamePassword(
++                    "kazu".to_owned(),
++                    "secret".to_owned()
++                ))
++        );
++        assert!(with.answer(None) == Some(Answer::Username("kazu".to_owned())));
++        for other in [
++            "https://auth.veloren.net.evil.example",
++            "https://evil.example",
++            "http://auth.veloren.net",
++            "",
++        ] {
++            assert!(with.answer(Some(other)).is_none(), "{other}");
++        }
++        assert!(account("").answer(Some(OFFICIAL_AUTH_SERVER)).is_none());
++        assert!(
++            Account {
++                username: String::new(),
++                password: "x".to_owned()
++            }
++            .answer(None)
++            .is_none()
++        );
++        assert!(!format!("{with:?}").contains("secret"));
++    }
++
++    /// What the activity does with a request.
++    fn reply(dir: &Path, text: &str) {
++        std::fs::remove_file(dir.join("ime/request")).unwrap();
++        std::fs::write(dir.join("ime/reply"), text).unwrap();
++    }
++
++    #[test]
++    fn typed_text_is_entered_and_submitted() {
++        let dir = folder("send");
++        let mut entry = TextEntry::new(Some(Keyboard::new(&dir)));
++        assert_eq!(entry.step(None::<u8>), Step::Nothing);
++        assert!(!dir.join("ime/request").exists());
++        assert_eq!(entry.step(Some(7)), Step::Nothing);
++        assert!(dir.join("ime/request").exists());
++        // The game loses the focus while the Android field is open.
++        assert_eq!(entry.step(None), Step::Nothing);
++        reply(&dir, "send\nhalo semua");
++        assert_eq!(entry.step(None), Step::Type(7, "halo semua".to_owned()));
++        assert_eq!(entry.step(Some(7)), Step::Submit(7));
++        assert_eq!(entry.step(Some(7)), Step::Leave);
++        // Still focused for a frame: no second request.
++        assert_eq!(entry.step(Some(7)), Step::Nothing);
++        assert!(!dir.join("ime/request").exists());
++        assert_eq!(entry.step(None), Step::Nothing);
++        assert_eq!(entry.step(Some(7)), Step::Nothing);
++        assert!(dir.join("ime/request").exists());
++        std::fs::remove_dir_all(dir).unwrap();
++    }
++
++    #[test]
++    fn cancelling_leaves_the_field() {
++        let dir = folder("cancel");
++        for answer in ["cancel\n", "send\n", "garbage"] {
++            let mut entry = TextEntry::new(Some(Keyboard::new(&dir)));
++            entry.step(Some(1));
++            reply(&dir, answer);
++            assert_eq!(entry.step(None), Step::Leave, "{answer:?}");
++        }
++        std::fs::remove_dir_all(dir).unwrap();
++    }
++
++    #[test]
++    fn dropping_the_hud_withdraws_the_request() {
++        let dir = folder("drop");
++        let mut entry = TextEntry::new(Some(Keyboard::new(&dir)));
++        entry.step(Some(1));
++        drop(entry);
++        assert!(!dir.join("ime/request").exists());
++        std::fs::remove_dir_all(dir).unwrap();
++    }
++}
+diff --git a/voxygen/src/lib.rs b/voxygen/src/lib.rs
+index 1ad4de914f3c6f54c4ef4b78d39756b62a24d791..50c20820a5c321e04adabafafe09eb2a67af89ef 100644
+--- a/voxygen/src/lib.rs
++++ b/voxygen/src/lib.rs
+@@ -23,6 +23,7 @@ pub mod error;
+ pub mod game_input;
+ pub mod hud;
+ pub mod key_state;
++#[cfg(target_os = "android")] pub(crate) mod launcher_bridge;
+ // Parsed everywhere so that it can be tested; only read on phones.
+ #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+ pub(crate) mod launcher_config;
+@@ -71,6 +72,8 @@ pub fn android_main(app: winit::platform::android::activity::AndroidApp) {
+             crate::android_log::stage("resource packs enabled");
+         }
+         launcher_config::load(&launcher);
++        // Early, so that a password does not stay on disk while assets unpack.
++        launcher_bridge::start(&launcher);
+     }
+     crate::app::run(&app);
+ }
+diff --git a/voxygen/src/menu/main/mod.rs b/voxygen/src/menu/main/mod.rs
+index 113f251bcfcc7bc6cc5b280688af1c5dd9dc8a9f..7e544ea2fb25e35df5639da599a1591843f1aa7a 100644
+--- a/voxygen/src/menu/main/mod.rs
++++ b/voxygen/src/menu/main/mod.rs
+@@ -82,6 +82,15 @@ pub struct MainMenuState {
+     secure_service_rx: Option<mpsc::UnboundedReceiver<CredentialResponse>>,
+     secure_service_tx: Option<mpsc::Sender<String>>,
+     pending_credentials: Option<Credentials>,
++    /// What the Android launcher asked to open, until it has been started.
++    #[cfg(target_os = "android")]
++    launch: Option<crate::launcher_bridge::Launch>,
++    /// The launcher's account, until the server has asked for it.
++    #[cfg(target_os = "android")]
++    launcher_account: Option<crate::launcher_bridge::Account>,
++    /// Enter the singleplayer world once the world list is loaded.
++    #[cfg(all(target_os = "android", feature = "singleplayer"))]
++    enter_world: bool,
+ }
+ 
+ impl MainMenuState {
+@@ -95,6 +104,12 @@ impl MainMenuState {
+             secure_service_rx: None,
+             secure_service_tx: None,
+             pending_credentials: None,
++            #[cfg(target_os = "android")]
++            launch: crate::launcher_bridge::take_launch(),
++            #[cfg(target_os = "android")]
++            launcher_account: None,
++            #[cfg(all(target_os = "android", feature = "singleplayer"))]
++            enter_world: false,
+         }
+     }
+ }
+@@ -151,6 +166,9 @@ impl PlayState for MainMenuState {
+             }
+         }
+ 
++        #[cfg(target_os = "android")]
++        self.follow_launcher(global_state);
++
+         // Pull in localizations
+         let localized_strings = &global_state.i18n.read();
+ 
+@@ -263,6 +281,10 @@ impl PlayState for MainMenuState {
+         if let Some(clientinit) = self.init.client() {
+             match clientinit.poll() {
+                 Some(InitOutMsg::Done(Ok(mut client))) => {
++                    #[cfg(target_os = "android")]
++                    {
++                        self.launcher_account = None;
++                    }
+                     // Stop secure service tasks and save pending credentials.
+                     self.secure_service_rx = None;
+                     self.secure_service_tx = None;
+@@ -293,6 +315,10 @@ impl PlayState for MainMenuState {
+                         InitState::Pipeline(Box::new(client), hud::PersistedHudState::default());
+                 },
+                 Some(InitOutMsg::Done(Err(e))) => {
++                    #[cfg(target_os = "android")]
++                    {
++                        self.launcher_account = None;
++                    }
+                     self.init = InitState::None;
+                     error!(?e, "Client Init failed raw error");
+                     let e = get_client_init_msg_error(e, &global_state.i18n);
+@@ -324,49 +350,70 @@ impl PlayState for MainMenuState {
+                     }
+                 },
+                 Some(InitOutMsg::RequestCredentials(auth_server)) => {
+-                    // Reset secure service state and start polling.
+-                    if self.secure_service.is_supported()
+-                        && let Some(auth_server) = auth_server.clone()
+-                    {
+-                        let service = self.secure_service.clone();
+-                        let (command_tx, mut command_rx) = mpsc::channel::<String>(1);
+-                        let (updates_tx, updates_rx) =
+-                            mpsc::unbounded_channel::<CredentialResponse>();
+-                        self.secure_service_rx = Some(updates_rx);
+-                        self.secure_service_tx = Some(command_tx);
+-                        global_state.tokio_runtime.spawn(async move {
+-                            let mut interval = interval(Duration::from_secs(2));
+-                            let mut request = String::new();
+-                            let mut status = CredentialStatus::Disabled;
+-                            while !updates_tx.is_closed() {
+-                                tokio::select! {
+-                                    _ = interval.tick() => {
+-                                        let new_status = service.status().await;
+-                                        if new_status != status {
+-                                            status = new_status;
+-                                            let _ = updates_tx.send(CredentialResponse::Status(status));
+-                                        }
+-                                    },
+-                                    command = command_rx.recv() => {
+-                                        match command {
+-                                            Some(username) => {
+-                                                if request != username {
+-                                                    let password = service.load(auth_server.clone(), username.clone()).await;
+-                                                    if password.is_ok() {
+-                                                        request = username;
++                    #[cfg(target_os = "android")]
++                    let automatic = self.launcher_account.take().and_then(|account| {
++                        use crate::launcher_bridge::Answer;
++                        account
++                            .answer(auth_server.as_deref())
++                            .map(|answer| match answer {
++                                Answer::Username(username) => {
++                                    client::Credentials::Username(username)
++                                },
++                                Answer::UsernamePassword(username, password) => {
++                                    client::Credentials::UsernamePassword(username, password)
++                                },
++                            })
++                    });
++                    #[cfg(not(target_os = "android"))]
++                    let automatic: Option<client::Credentials> = None;
++
++                    if let Some(credentials) = automatic {
++                        clientinit.provide_credentials(auth_server, Ok(credentials));
++                    } else {
++                        // Reset secure service state and start polling.
++                        if self.secure_service.is_supported()
++                            && let Some(auth_server) = auth_server.clone()
++                        {
++                            let service = self.secure_service.clone();
++                            let (command_tx, mut command_rx) = mpsc::channel::<String>(1);
++                            let (updates_tx, updates_rx) =
++                                mpsc::unbounded_channel::<CredentialResponse>();
++                            self.secure_service_rx = Some(updates_rx);
++                            self.secure_service_tx = Some(command_tx);
++                            global_state.tokio_runtime.spawn(async move {
++                                let mut interval = interval(Duration::from_secs(2));
++                                let mut request = String::new();
++                                let mut status = CredentialStatus::Disabled;
++                                while !updates_tx.is_closed() {
++                                    tokio::select! {
++                                        _ = interval.tick() => {
++                                            let new_status = service.status().await;
++                                            if new_status != status {
++                                                status = new_status;
++                                                let _ = updates_tx.send(CredentialResponse::Status(status));
++                                            }
++                                        },
++                                        command = command_rx.recv() => {
++                                            match command {
++                                                Some(username) => {
++                                                    if request != username {
++                                                        let password = service.load(auth_server.clone(), username.clone()).await;
++                                                        if password.is_ok() {
++                                                            request = username;
++                                                        }
++                                                        let _ = updates_tx.send(CredentialResponse::Password(password));
+                                                     }
+-                                                    let _ = updates_tx.send(CredentialResponse::Password(password));
+-                                                }
+-                                            },
+-                                            None => break,
++                                                },
++                                                None => break,
++                                            }
+                                         }
+                                     }
+                                 }
+-                            }
+-                        });
+-                    }
++                            });
++                        }
+ 
+-                    self.main_menu_ui.credentials_prompt(auth_server);
++                        self.main_menu_ui.credentials_prompt(auth_server);
++                    }
+                 },
+                 None => {},
+             }
+@@ -552,6 +599,10 @@ impl PlayState for MainMenuState {
+                     );
+                 },
+                 MainMenuEvent::CancelLoginAttempt => {
++                    #[cfg(target_os = "android")]
++                    {
++                        self.launcher_account = None;
++                    }
+                     // Stop secure service tasks.
+                     self.secure_service_rx = None;
+                     self.secure_service_tx = None;
+@@ -709,6 +760,49 @@ impl PlayState for MainMenuState {
+     fn egui_enabled(&self) -> bool { false }
+ }
+ 
++#[cfg(target_os = "android")]
++impl MainMenuState {
++    /// Presses the menu buttons the player would otherwise press, as chosen in
++    /// the launcher.
++    fn follow_launcher(&mut self, global_state: &mut GlobalState) {
++        use crate::launcher_bridge::Launch;
++
++        match self.launch.take() {
++            Some(Launch::Multiplayer { server, account }) => {
++                self.main_menu_ui
++                    .start_multiplayer(server, account.username.clone());
++                self.launcher_account = Some(account);
++            },
++            #[cfg(feature = "singleplayer")]
++            Some(Launch::Singleplayer) => {
++                self.main_menu_ui.open_singleplayer();
++                self.enter_world = true;
++            },
++            #[cfg(not(feature = "singleplayer"))]
++            Some(Launch::Singleplayer) => {
++                global_state.info_message =
++                    Some("Singleplayer is not part of this build".to_owned());
++            },
++            None => {},
++        }
++
++        #[cfg(feature = "singleplayer")]
++        if self.enter_world
++            && let SingleplayerState::Init(ref mut worlds) = global_state.singleplayer
++        {
++            self.enter_world = false;
++            if worlds.worlds.is_empty() {
++                worlds.new_world();
++            }
++            // With several worlds the player picks one in the list.
++            if worlds.worlds.len() == 1 {
++                worlds.current = Some(0);
++                self.main_menu_ui.play_singleplayer();
++            }
++        }
++    }
++}
++
+ pub(crate) fn get_client_msg_error(
+     error: client::Error,
+     mismatched_server_info: Option<ServerInfo>,
+diff --git a/voxygen/src/menu/main/ui/mod.rs b/voxygen/src/menu/main/ui/mod.rs
+index bd8ee6c5bf1636eb6db9b72b77b8d220bd8df4d7..5a3522992fb55fa73e685ff28a7759a0b884d0c5 100644
+--- a/voxygen/src/menu/main/ui/mod.rs
++++ b/voxygen/src/menu/main/ui/mod.rs
+@@ -749,6 +749,9 @@ pub struct MainMenuUi {
+     // `set_ime_allowed` is only called when text input focus changes.
+     #[cfg(target_os = "android")]
+     ime_allowed: bool,
++    /// Button presses made on the player's behalf, handled by `maintain`.
++    #[cfg(target_os = "android")]
++    queued: Vec<Message>,
+ }
+ 
+ impl MainMenuUi {
+@@ -785,6 +788,8 @@ impl MainMenuUi {
+             bg_img_spec,
+             #[cfg(target_os = "android")]
+             ime_allowed: false,
++            #[cfg(target_os = "android")]
++            queued: Vec::new(),
+         }
+     }
+ 
+@@ -909,6 +914,13 @@ impl MainMenuUi {
+             }
+         }
+ 
++        #[cfg(target_os = "android")]
++        let messages = {
++            let mut messages: Vec<Message> = messages.into_iter().collect();
++            messages.append(&mut self.queued);
++            messages
++        };
++
+         messages.into_iter().for_each(|message| {
+             self.controls
+                 .update(message, &mut events, &global_state.settings, &mut self.ui)
+@@ -917,6 +929,24 @@ impl MainMenuUi {
+         events
+     }
+ 
++    /// Connects to `server` as if the Multiplayer button had been pressed.
++    #[cfg(target_os = "android")]
++    pub fn start_multiplayer(&mut self, server: String, username: String) {
++        if !username.is_empty() {
++            self.controls.login_info.username = username;
++        }
++        self.controls.login_info.server = server;
++        self.queued.push(Message::Multiplayer);
++    }
++
++    /// Opens the singleplayer world list.
++    #[cfg(all(target_os = "android", feature = "singleplayer"))]
++    pub fn open_singleplayer(&mut self) { self.queued.push(Message::Singleplayer); }
++
++    /// Starts the selected singleplayer world.
++    #[cfg(all(target_os = "android", feature = "singleplayer"))]
++    pub fn play_singleplayer(&mut self) { self.queued.push(Message::SingleplayerPlay); }
++
+     pub fn render<'a>(&'a self, drawer: &mut UiDrawer<'_, 'a>) { self.ui.render(drawer); }
+ }
+ 
