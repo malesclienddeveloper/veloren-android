@@ -63,11 +63,15 @@ background" lalu hapus latarnya dengan aplikasi penghapus background.
 
 | Berkas | Subjek |
 |---|---|
-| `joystick.png` | a round translucent control pad ring with a small center knob, no square button |
+| `joystick.png` | a round translucent control pad ring with an empty center, no square button |
+| `knob.png` | a small round thumb knob for a control stick, no square button |
 | `dpad_up.png` | a bold arrow pointing up |
 | `dpad_down.png` | a bold arrow pointing down |
 | `dpad_left.png` | a bold arrow pointing left |
 | `dpad_right.png` | a bold arrow pointing right |
+
+Saat joystick dipegang, `joystick.png` pindah ke titik sentuh dan `knob.png`
+mengikuti jari. Kenop digambar selebar kira-kira setengah joystick.
 
 ### Aksi utama
 
@@ -130,8 +134,12 @@ background" lalu hapus latarnya dengan aplikasi penghapus background.
 
 ### Slot
 
-Tombol slot menimpa hotbar game di bagian bawah. Gambar yang penuh akan menutupi
-ikon skill, jadi pakai bingkai kosong atau biarkan tanpa gambar.
+Tombol slot menampilkan isi hotbar game: ikon item atau skill digambar di atas
+gambar tombol, apa pun gambarnya, beserta jumlah item. Ikon menutupi bagian
+tengah (sekitar dua pertiga), jadi bingkai kosong paling cocok. Selama tombol
+sentuh tampil, deretan slot hotbar asli disembunyikan dan bar darah serta energi
+naik ke atas tombol slot. Saat tas atau menu lain terbuka, hotbar asli muncul
+lagi untuk memasang item.
 
 | Berkas | Subjek |
 |---|---|

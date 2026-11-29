@@ -1,0 +1,763 @@
+diff --git a/voxygen/src/hud/buffs.rs b/voxygen/src/hud/buffs.rs
+index 242412d59df474c068a50ff7d813c807f0a56c1b..046ae3e86e532af3280ce8a0040f37728034ca96 100644
+--- a/voxygen/src/hud/buffs.rs
++++ b/voxygen/src/hud/buffs.rs
+@@ -54,6 +54,8 @@ pub struct BuffsBar<'a> {
+     energy: &'a Energy,
+     poise: &'a Poise,
+     time: &'a Time,
++    /// How much higher than usual the skill bar under the buffs is.
++    raise: f64,
+ }
+ 
+ impl<'a> BuffsBar<'a> {
+@@ -87,8 +89,15 @@ impl<'a> BuffsBar<'a> {
+             energy,
+             poise,
+             time,
++            raise: 0.0,
+         }
+     }
++
++    /// Moves the buffs up along with the skill bar.
++    pub fn raised(mut self, raise: f64) -> Self {
++        self.raise = raise;
++        self
++    }
+ }
+ 
+ pub struct State {
+@@ -169,7 +178,7 @@ impl Widget for BuffsBar<'_> {
+ 
+             // Alignment
+             Rectangle::fill_with([484.0, 100.0], color::TRANSPARENT)
+-                .mid_bottom_with_margin_on(ui.window, offset)
++                .mid_bottom_with_margin_on(ui.window, offset + self.raise)
+                 .set(state.ids.align, ui);
+             Rectangle::fill_with([484.0 / 2.0, 90.0], color::TRANSPARENT)
+                 .bottom_left_with_margins_on(state.ids.align, 0.0, 0.0)
+diff --git a/voxygen/src/hud/hotbar.rs b/voxygen/src/hud/hotbar.rs
+index 6422f4b596a07e99e6c65a44aab1f87e2fd00891..43830654c743e399c87541ef3fb833dd4ef22af9 100644
+--- a/voxygen/src/hud/hotbar.rs
++++ b/voxygen/src/hud/hotbar.rs
+@@ -21,6 +21,23 @@ pub enum Slot {
+     Ten = 9,
+ }
+ 
++impl Slot {
++    /// Every slot, in the order of the hotbar.
++    #[cfg(target_os = "android")]
++    pub const ALL: [Slot; 10] = [
++        Slot::One,
++        Slot::Two,
++        Slot::Three,
++        Slot::Four,
++        Slot::Five,
++        Slot::Six,
++        Slot::Seven,
++        Slot::Eight,
++        Slot::Nine,
++        Slot::Ten,
++    ];
++}
++
+ #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+ pub enum SlotContents {
+     Inventory(u64, ItemKey),
+diff --git a/voxygen/src/hud/mod.rs b/voxygen/src/hud/mod.rs
+index 54bcff5971735cfbac42dc3b8111d80428b7ffaa..c62dd53896e5b96132fa86cb5d0155e438d8033a 100755
+--- a/voxygen/src/hud/mod.rs
++++ b/voxygen/src/hud/mod.rs
+@@ -1363,6 +1363,21 @@ pub struct PersistedHudState {
+     pub location_markers: MapMarkers,
+ }
+ 
++/// The pictures, tint and amount of what a hotbar slot holds, taken from the
++/// same source as the game's own hotbar.
++#[cfg(target_os = "android")]
++fn touch_slot_content<K, C, I>(
++    slot: K,
++    source: &C,
++    images: &I,
++) -> Option<(Vec<conrod_core::image::Id>, Option<Color>, Option<u32>)>
++where
++    K: crate::ui::slot::SlotKey<C, I>,
++{
++    let (key, color) = slot.image_key(source)?;
++    Some((K::image_ids(&key, images), color, slot.amount(source)))
++}
++
+ pub struct Hud {
+     ui: Ui,
+     ids: Ids,
+@@ -1412,6 +1427,9 @@ pub struct Hud {
+     /// Which grids and skill slots the phone's touch buttons currently show.
+     #[cfg(target_os = "android")]
+     touch_view: touch_buttons::View,
++    /// The finger on the movement stick, so the stick can be drawn under it.
++    #[cfg(target_os = "android")]
++    touch_stick: Option<touch_buttons::Stick>,
+     /// Asks Android for text when a text field gets the focus.
+     #[cfg(target_os = "android")]
+     text_entry: crate::launcher_bridge::TextEntry<conrod_core::widget::Id>,
+@@ -1552,6 +1570,8 @@ impl Hud {
+             #[cfg(target_os = "android")]
+             touch_view: Default::default(),
+             #[cfg(target_os = "android")]
++            touch_stick: None,
++            #[cfg(target_os = "android")]
+             text_entry: crate::launcher_bridge::TextEntry::new(crate::launcher_bridge::keyboard()),
+             #[cfg(target_os = "android")]
+             chat_input: None,
+@@ -1594,6 +1614,12 @@ impl Hud {
+     #[cfg(target_os = "android")]
+     pub fn touch_view_mut(&mut self) -> &mut touch_buttons::View { &mut self.touch_view }
+ 
++    /// Moves the drawn stick; `None` puts it back at rest.
++    #[cfg(target_os = "android")]
++    pub fn set_touch_stick(&mut self, stick: Option<touch_buttons::Stick>) {
++        self.touch_stick = stick;
++    }
++
+     #[expect(clippy::single_match)] // TODO: Pending review in #587
+     fn update_layout(
+         &mut self,
+@@ -1625,6 +1651,10 @@ impl Hud {
+         let fps = global_state.clock.stats().average_tps;
+         let version = format!("Veloren {}", *common::util::DISPLAY_VERSION);
+         let i18n = &global_state.i18n.read();
++        // While the touch screen has the hotbar's buttons, this is how far above
++        // the bottom edge the skill bar goes.
++        #[cfg_attr(not(target_os = "android"), expect(unused_mut))]
++        let mut touch_hotbar = None::<f64>;
+ 
+         if self.show.ingame {
+             prof_span!("ingame elements");
+@@ -1765,55 +1795,145 @@ impl Hud {
+                     self.touch_move_zone = touch_buttons::move_zone(&ctx, aspect, launcher);
+                     let opacity = launcher.opacity;
+ 
+-                    if self.ids.android_touch_controls.len() < touch_buttons::COUNT * 3 {
+-                        self.ids.android_touch_controls.resize(
+-                            touch_buttons::COUNT * 3,
+-                            &mut ui_widgets.widget_id_generator(),
+-                        );
++                    // Leave room under the health and energy bars for skill
++                    // buttons placed along the bottom.
++                    let bars_half_width = (300.0 / ui_widgets.win_h.max(1.0)) as f32;
++                    touch_hotbar = touch_buttons::slot_reach(&shown, aspect, bars_half_width)
++                        .map(|reach| skillbar::bottom_above(reach as f64 * ui_widgets.win_h));
++
++                    // The skill buttons show what the game's hotbar holds.
++                    let abilities = ecs.read_storage::<comp::ActiveAbilities>();
++                    let combos = ecs.read_storage::<comp::Combo>();
++                    let hotbar_source = match (
++                        inventory,
++                        energy.get(me),
++                        skill_sets.get(me),
++                        bodies.get(me),
++                    ) {
++                        (Some(inventory), Some(energy), Some(skill_set), Some(body)) => Some((
++                            &self.hotbar,
++                            inventory,
++                            energy,
++                            skill_set,
++                            abilities.get(me),
++                            body,
++                            combos.get(me),
++                            char_state,
++                            stances.get(me),
++                            stats.get(me),
++                            buffs.get(me),
++                        )),
++                        _ => None,
++                    };
++                    let hotbar_images = (&self.item_imgs, &self.imgs);
++
++                    // Each kind of widget needs ids of its own: backdrops,
++                    // labels, pictures, then the item in a skill button with
++                    // the two texts of its amount. The last one is the knob.
++                    const KINDS: usize = 6;
++                    let count = touch_buttons::COUNT;
++                    if self.ids.android_touch_controls.len() < count * KINDS + 1 {
++                        self.ids
++                            .android_touch_controls
++                            .resize(count * KINDS + 1, &mut ui_widgets.widget_id_generator());
+                     }
+-                    // Label widgets follow the backdrop widgets, then pictures.
+-                    // Each kind of widget needs ids of its own.
+-                    let label_offset = touch_buttons::COUNT;
+-                    let image_offset = touch_buttons::COUNT * 2;
++                    let ids = &self.ids.android_touch_controls;
+                     for button in &shown {
++                        let id = |kind: usize| ids[kind * count + button.index];
++                        let stick = self.touch_stick.filter(|_| button.id == "move");
++                        // A held stick jumps to where the drag started.
++                        let place = stick.map_or(button.center, |stick| stick.origin);
+                         let center = Vec2::new(
+-                            (button.center.x as f64 - 0.5) * ui_widgets.win_w,
+-                            (0.5 - button.center.y as f64) * ui_widgets.win_h,
++                            (place.x as f64 - 0.5) * ui_widgets.win_w,
++                            (0.5 - place.y as f64) * ui_widgets.win_h,
+                         );
+                         let size = ui_widgets.win_h * button.diameter as f64;
+-                        if let Some(&picture) = self.touch_images.get(button.icon) {
++                        let held = hotbar_source.as_ref().and_then(|source| {
++                            let slot =
++                                hotbar::Slot::ALL[touch_buttons::hotbar_index(button.action)?];
++                            touch_slot_content(slot, source, &hotbar_images)
++                        });
++                        let picture = self.touch_images.get(button.icon).copied();
++                        if let Some(picture) = picture {
+                             let tint = if button.active { 0.65 } else { 1.0 };
+                             Image::new(picture)
+                                 .w_h(size, size)
+                                 .x_y(center.x, center.y)
+                                 .color(Some(Color::Rgba(tint, 1.0, tint, 0.85 * opacity)))
+-                                .set(
+-                                    self.ids.android_touch_controls[button.index + image_offset],
+-                                    ui_widgets,
+-                                );
+-                            continue;
+-                        }
+-                        let backdrop = if button.active {
+-                            (0.20, 0.45, 0.25, 0.55)
++                                .set(id(2), ui_widgets);
+                         } else {
+-                            (0.04, 0.07, 0.09, 0.38)
+-                        };
+-                        Rectangle::fill([size, size])
+-                            .rgba(backdrop.0, backdrop.1, backdrop.2, backdrop.3 * opacity)
+-                            .x_y(center.x, center.y)
+-                            .set(self.ids.android_touch_controls[button.index], ui_widgets);
+-                        // The label follows the size of its button, so the small
+-                        // menu buttons do not carry the text of the big ones.
+-                        let font_size = (size * 0.16).clamp(12.0, 22.0) as u32;
+-                        Text::new(&button.label)
+-                            .font_id(self.fonts.cyri.conrod_id)
+-                            .font_size(self.fonts.cyri.scale(font_size))
+-                            .color(Color::Rgba(1.0, 1.0, 1.0, 0.8 * opacity))
+-                            .x_y(center.x, center.y)
+-                            .set(
+-                                self.ids.android_touch_controls[button.index + label_offset],
+-                                ui_widgets,
+-                            );
++                            let backdrop = if button.active {
++                                (0.20, 0.45, 0.25, 0.55)
++                            } else {
++                                (0.04, 0.07, 0.09, 0.38)
++                            };
++                            Rectangle::fill([size, size])
++                                .rgba(backdrop.0, backdrop.1, backdrop.2, backdrop.3 * opacity)
++                                .x_y(center.x, center.y)
++                                .set(id(0), ui_widgets);
++                        }
++
++                        if button.id == "move" {
++                            // The knob goes where the finger is, as far as the
++                            // rim.
++                            let travel = (ui_widgets.win_h * touch_buttons::STICK_REACH as f64)
++                                .min(size / 2.0);
++                            let tilt = stick.map_or(Vec2::zero(), |stick| stick.tilt);
++                            let x = center.x + tilt.x as f64 * travel;
++                            let y = center.y - tilt.y as f64 * travel;
++                            let width = size * touch_buttons::STICK_KNOB as f64;
++                            let knob_id = ids[count * KINDS];
++                            if let Some(&knob) = self.touch_images.get("knob") {
++                                Image::new(knob)
++                                    .w_h(width, width)
++                                    .x_y(x, y)
++                                    .color(Some(Color::Rgba(1.0, 1.0, 1.0, opacity)))
++                                    .set(knob_id, ui_widgets);
++                            } else {
++                                widget::Circle::fill(width / 2.0)
++                                    .rgba(0.8, 0.82, 0.86, 0.7 * opacity)
++                                    .x_y(x, y)
++                                    .set(knob_id, ui_widgets);
++                            }
++                        } else if let Some((images, color, amount)) = held {
++                            let Color::Rgba(r, g, b, a) =
++                                color.unwrap_or(Color::Rgba(1.0, 1.0, 1.0, 1.0))
++                            else {
++                                continue;
++                            };
++                            // Items stay readable on very faint controls.
++                            let alpha = opacity.max(0.6);
++                            Image::new(animate_by_pulse(&images, self.pulse))
++                                .w_h(size * 0.66, size * 0.66)
++                                .x_y(center.x, center.y)
++                                .color(Some(Color::Rgba(r, g, b, a * alpha)))
++                                .set(id(3), ui_widgets);
++                            if let Some(amount) = amount {
++                                let amount = amount.to_string();
++                                let font_size = (size * 0.22).clamp(10.0, 20.0) as u32;
++                                let x = center.x + size * 0.18;
++                                let y = center.y - size * 0.22;
++                                for (kind, shift, shade) in [(4, 1.5, 0.0), (5, 0.0, 1.0)] {
++                                    Text::new(&amount)
++                                        .font_id(self.fonts.cyri.conrod_id)
++                                        .font_size(self.fonts.cyri.scale(font_size))
++                                        .color(Color::Rgba(shade, shade, shade, alpha))
++                                        .x_y(x + shift, y - shift)
++                                        .set(id(kind), ui_widgets);
++                                }
++                            }
++                        } else if picture.is_none() {
++                            // The label follows the size of its button, so the
++                            // small menu buttons do not carry the text of the
++                            // big ones.
++                            let font_size = (size * 0.16).clamp(12.0, 22.0) as u32;
++                            Text::new(&button.label)
++                                .font_id(self.fonts.cyri.conrod_id)
++                                .font_size(self.fonts.cyri.scale(font_size))
++                                .color(Color::Rgba(1.0, 1.0, 1.0, 0.8 * opacity))
++                                .x_y(center.x, center.y)
++                                .set(id(1), ui_widgets);
++                        }
+                     }
+                 }
+             }
+@@ -3569,6 +3689,7 @@ impl Hud {
+                 stats.get(entity),
+                 buffs.get(entity),
+             )
++            .touch_hotbar(touch_hotbar)
+             .set(self.ids.skillbar, ui_widgets);
+ 
+             for event in skillbar_events {
+@@ -3604,6 +3725,7 @@ impl Hud {
+                 poise,
+                 &time,
+             )
++            .raised(touch_hotbar.map_or(0.0, skillbar::raised_by))
+             .set(self.ids.buffs, ui_widgets)
+             {
+                 match event {
+diff --git a/voxygen/src/hud/skillbar.rs b/voxygen/src/hud/skillbar.rs
+index 7c15c5e8338caeaea9f8dcacab56e4b0d742d441..662d63e757a49a32cde54966938631a994ffae4d 100644
+--- a/voxygen/src/hud/skillbar.rs
++++ b/voxygen/src/hud/skillbar.rs
+@@ -257,6 +257,20 @@ fn slot_entries(state: &State, slot_offset: f64) -> [SlotEntry; 10] {
+     ]
+ }
+ 
++/// The gap under the skill bar's frame.
++const BOTTOM: f64 = 10.0;
++/// With the hotbar on the touch screen, the experience bar ends up this far
++/// above the bottom of the frame.
++const TOUCH_EXP_BOTTOM: f64 = 46.0;
++
++/// Where the skill bar's frame goes, so that its lowest bar clears touch buttons
++/// reaching `reach` above the bottom of the screen.
++#[cfg_attr(not(target_os = "android"), allow(dead_code))]
++pub fn bottom_above(reach: f64) -> f64 { (reach + 4.0 - TOUCH_EXP_BOTTOM).max(BOTTOM) }
++
++/// How much higher than usual a frame at `bottom` is.
++pub fn raised_by(bottom: f64) -> f64 { bottom - BOTTOM }
++
+ pub enum Event {
+     OpenDiary(SkillGroupKind),
+     OpenBag,
+@@ -295,6 +309,9 @@ pub struct Skillbar<'a> {
+     stance: Option<&'a Stance>,
+     stats: Option<&'a Stats>,
+     buffs: Option<&'a Buffs>,
++    /// Set when buttons on the touch screen stand in for the hotbar: how far
++    /// above the bottom of the screen the rest of the skill bar goes.
++    touch_hotbar: Option<f64>,
+ }
+ 
+ impl<'a> Skillbar<'a> {
+@@ -361,9 +378,17 @@ impl<'a> Skillbar<'a> {
+             stance,
+             stats,
+             buffs,
++            touch_hotbar: None,
+         }
+     }
+ 
++    /// With `Some`, leaves out the hotbar slots because the touch screen shows
++    /// them, and puts the bars that far above the bottom of the screen.
++    pub fn touch_hotbar(mut self, bottom: Option<f64>) -> Self {
++        self.touch_hotbar = bottom;
++        self
++    }
++
+     fn create_new_button_with_shadow(
+         &self,
+         ui: &mut UiCell,
+@@ -673,9 +698,13 @@ impl<'a> Skillbar<'a> {
+                 .set(state.ids.frame_poise, ui);
+         }
+         // Bag button and indicator
+-        Image::new(self.imgs.selected_exp_bg)
+-            .w_h(34.0, 38.0)
+-            .bottom_right_with_margins_on(state.ids.slot10, 0.0, -37.0)
++        let bag_frame = Image::new(self.imgs.selected_exp_bg).w_h(34.0, 38.0);
++        let bag_frame = if self.touch_hotbar.is_some() {
++            bag_frame.top_right_with_margins_on(state.ids.frame, -1.0, -37.0)
++        } else {
++            bag_frame.bottom_right_with_margins_on(state.ids.slot10, 0.0, -37.0)
++        };
++        bag_frame
+             .color(Some(Color::Rgba(1.0, 1.0, 1.0, 1.0)))
+             .set(state.ids.bag_img_frame_bg, ui);
+ 
+@@ -790,7 +819,12 @@ impl<'a> Skillbar<'a> {
+             .xp_bar_skillgroup
+             .is_some()
+         {
+-            let offset = -81.0;
++            // Without the slots, the experience bar moves up under the others.
++            let offset = if self.touch_hotbar.is_some() {
++                -26.0
++            } else {
++                -81.0
++            };
+             let selected_experience = &self
+                 .global_state
+                 .settings
+@@ -880,9 +914,13 @@ impl<'a> Skillbar<'a> {
+             }
+         } else {
+             // Only show Spellbook ico
+-            Image::new(self.imgs.selected_exp_bg)
+-                .w_h(34.0, 38.0)
+-                .bottom_left_with_margins_on(state.ids.slot1, 0.0, -37.0)
++            let book_frame = Image::new(self.imgs.selected_exp_bg).w_h(34.0, 38.0);
++            let book_frame = if self.touch_hotbar.is_some() {
++                book_frame.top_left_with_margins_on(state.ids.frame, -1.0, -37.0)
++            } else {
++                book_frame.bottom_left_with_margins_on(state.ids.slot1, 0.0, -37.0)
++            };
++            book_frame
+                 .color(Some(Color::Rgba(1.0, 1.0, 1.0, 1.0)))
+                 .set(state.ids.exp_img_frame_bg, ui);
+ 
+@@ -1001,6 +1039,7 @@ impl<'a> Skillbar<'a> {
+ 
+     fn show_slotbar(&mut self, state: &State, ui: &mut UiCell, slot_offset: f64) {
+         let shortcuts = self.global_state.settings.interface.shortcut_numbers;
++        let touch = self.touch_hotbar.is_some();
+ 
+         // TODO: avoid this
+         let content_source = (
+@@ -1133,7 +1172,7 @@ impl<'a> Skillbar<'a> {
+         slot_maker.selected_slot = self.imgs.skillbar_slot;
+ 
+         let slots = slot_entries(state, slot_offset);
+-        for entry in slots {
++        for entry in slots.into_iter().filter(|_| !touch) {
+             let slot = slot_maker
+                 .fabricate(entry.slot, [40.0; 2], false, false)
+                 .filled_slot(self.imgs.skillbar_slot)
+@@ -1257,10 +1296,14 @@ impl<'a> Skillbar<'a> {
+             };
+ 
+         // Slot M1
+-        Image::new(self.imgs.skillbar_slot)
+-            .w_h(40.0, 40.0)
+-            .right_from(state.ids.slot5, slot_offset)
+-            .set(state.ids.m1_slot_bg, ui);
++        // Without the hotbar, M1 and M2 sit at the two ends of the bars.
++        let m1_slot = Image::new(self.imgs.skillbar_slot).w_h(40.0, 40.0);
++        let m1_slot = if touch {
++            m1_slot.bottom_left_with_margins_on(state.ids.frame, 54.0, -86.0)
++        } else {
++            m1_slot.right_from(state.ids.slot5, slot_offset)
++        };
++        m1_slot.set(state.ids.m1_slot_bg, ui);
+ 
+         let primary_ability_id = self.active_abilities.and_then(|a| {
+             Ability::from(a.primary).ability_id(
+@@ -1290,10 +1333,13 @@ impl<'a> Skillbar<'a> {
+         )
+         .set(primary_id, ui);
+         // Slot M2
+-        Image::new(self.imgs.skillbar_slot)
+-            .w_h(40.0, 40.0)
+-            .right_from(state.ids.m1_slot_bg, slot_offset)
+-            .set(state.ids.m2_slot_bg, ui);
++        let m2_slot = Image::new(self.imgs.skillbar_slot).w_h(40.0, 40.0);
++        let m2_slot = if touch {
++            m2_slot.bottom_right_with_margins_on(state.ids.frame, 54.0, -86.0)
++        } else {
++            m2_slot.right_from(state.ids.m1_slot_bg, slot_offset)
++        };
++        m2_slot.set(state.ids.m2_slot_bg, ui);
+ 
+         let secondary_ability_id = self.active_abilities.and_then(|a| {
+             Ability::from(a.secondary).ability_id(
+@@ -1352,7 +1398,10 @@ impl<'a> Skillbar<'a> {
+         )
+         .set(secondary_id, ui);
+ 
+-        // M1 and M2 icons
++        // M1 and M2 icons, which name mouse and gamepad buttons.
++        if touch {
++            return;
++        }
+         match self.global_state.window.last_input() {
+             LastInput::Keyboard | LastInput::Mouse => {
+                 Image::new(self.imgs.m1_ico)
+@@ -1471,7 +1520,7 @@ impl Widget for Skillbar<'_> {
+         // Alignment and BG
+         let alignment_size = 40.0 * 12.0 + slot_offset * 11.0;
+         Rectangle::fill_with([alignment_size, 80.0], color::TRANSPARENT)
+-            .mid_bottom_with_margin_on(ui.window, 10.0)
++            .mid_bottom_with_margin_on(ui.window, self.touch_hotbar.unwrap_or(BOTTOM))
+             .set(state.ids.frame, ui);
+ 
+         // Health, Energy and Poise bars
+diff --git a/voxygen/src/hud/touch_buttons.rs b/voxygen/src/hud/touch_buttons.rs
+index 587957ff1c02171febfdfdddbef9f6a83bd272b1..ee8cdc248e40ac5cdb48d362711ff33406d40916 100644
+--- a/voxygen/src/hud/touch_buttons.rs
++++ b/voxygen/src/hud/touch_buttons.rs
+@@ -496,15 +496,101 @@ const DPAD_OFFSET: f32 = 0.34;
+ 
+ /// Every image name a button can ask a resource pack for.
+ pub const ICONS: &[&str] = &[
+-    "joystick", "dpad_up", "dpad_down", "dpad_left", "dpad_right", "inventory", "diary", "menu",
+-    "slot1", "slot2", "slot3", "slot4", "slot5", "slot6", "slot7", "slot8", "slot9", "slot10",
+-    "slotpage", "more", "less", "extra", "interact", "jump", "alt", "roll", "attack", "mount",
+-    "unmount", "trade", "stay", "follow", "chat", "map", "swap", "draw", "sheathe", "block",
+-    "lantern", "glide", "sneak", "sit", "crawl", "dance", "greet", "zoomin", "zoomout",
++    "joystick", "knob", "dpad_up", "dpad_down", "dpad_left", "dpad_right", "inventory", "diary",
++    "menu", "slot1", "slot2", "slot3", "slot4", "slot5", "slot6", "slot7", "slot8", "slot9",
++    "slot10", "slotpage", "more", "less", "extra", "interact", "jump", "alt", "roll", "attack",
++    "mount", "unmount", "trade", "stay", "follow", "chat", "map", "swap", "draw", "sheathe",
++    "block", "lantern", "glide", "sneak", "sit", "crawl", "dance", "greet", "zoomin", "zoomout",
+     "zoomlock", "type", "crafting", "social", "autowalk", "walk", "camera", "select", "accept",
+     "decline", "down", "giveup", "respawn",
+ ];
+ 
++/// How far a drag goes, as a fraction of the screen height, to take the
++/// floating stick from rest to full tilt.
++pub const STICK_REACH: f32 = 0.13;
++/// Drags shorter than this, as a fraction of the reach, do not move.
++const STICK_DEAD_ZONE: f32 = 0.1;
++/// Width of the stick's knob relative to the stick.
++pub const STICK_KNOB: f32 = 0.46;
++
++/// A finger holding the floating stick: what it does and how to draw it.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Stick {
++    /// Where the drag started, as fractions of the screen.
++    pub origin: Vec2<f32>,
++    /// How far the finger has gone from there towards full tilt. Right and down
++    /// are positive and the length is at most one.
++    pub tilt: Vec2<f32>,
++}
++
++impl Stick {
++    /// `origin` and `position` are in pixels from the top left of a screen of
++    /// `width` by `height` pixels.
++    pub fn new(origin: Vec2<f32>, position: Vec2<f32>, width: f32, height: f32) -> Self {
++        let reach = (height * STICK_REACH).max(1.0);
++        let mut tilt = (position - origin) / reach;
++        if tilt.magnitude_squared() > 1.0 {
++            tilt = tilt.normalized();
++        }
++        Self {
++            origin: Vec2::new(origin.x / width.max(1.0), origin.y / height.max(1.0)),
++            tilt,
++        }
++    }
++
++    /// The movement the drag stands for, x to the right and y forwards.
++    pub fn axis(self) -> Vec2<f32> {
++        if self.tilt.magnitude_squared() < STICK_DEAD_ZONE * STICK_DEAD_ZONE {
++            Vec2::zero()
++        } else {
++            Vec2::new(self.tilt.x, -self.tilt.y)
++        }
++    }
++}
++
++/// The hotbar slot a button uses, counted from zero.
++pub fn hotbar_index(action: Option<Kind>) -> Option<usize> {
++    let Some(Kind::Input(input)) = action else {
++        return None;
++    };
++    [
++        GameInput::Slot1,
++        GameInput::Slot2,
++        GameInput::Slot3,
++        GameInput::Slot4,
++        GameInput::Slot5,
++        GameInput::Slot6,
++        GameInput::Slot7,
++        GameInput::Slot8,
++        GameInput::Slot9,
++        GameInput::Slot10,
++    ]
++    .iter()
++    .position(|&slot| slot == input)
++}
++
++/// How far up from the bottom edge, as a fraction of the screen height, the
++/// skill buttons placed along the lower middle of the screen reach. The game's
++/// health and energy bars have to sit above that.
++///
++/// `half_width` is half the width of those bars as a fraction of the screen
++/// height. Returns `None` when no skill button is on screen at all, and zero
++/// when they are all somewhere else.
++pub fn slot_reach(shown: &[Shown], aspect: f32, half_width: f32) -> Option<f32> {
++    shown
++        .iter()
++        .filter(|button| hotbar_index(button.action).is_some())
++        .map(|button| {
++            let from_middle = (button.center.x - 0.5).abs() * aspect;
++            if button.center.y > 0.6 && from_middle - button.diameter / 2.0 < half_width {
++                1.0 - button.center.y + button.diameter / 2.0
++            } else {
++                0.0
++            }
++        })
++        .reduce(f32::max)
++}
++
+ /// Short name of a message id, e.g. `hud-touch-jump` is `jump`.
+ fn short(key: &'static str) -> &'static str {
+     key.strip_prefix("hud-touch-")
+@@ -1963,4 +2049,66 @@ mod tests {
+         problems.dedup();
+         assert!(problems.is_empty(), "{problems:#?}");
+     }
++
++    #[test]
++    fn stick_follows_the_finger_up_to_its_reach() {
++        let origin = Vec2::new(200.0, 700.0);
++        let held = Stick::new(origin, origin, 2000.0, 1000.0);
++        assert_eq!(held.origin, Vec2::new(0.1, 0.7));
++        assert_eq!(held.tilt, Vec2::zero());
++
++        let half = Stick::new(origin, origin + Vec2::new(65.0, 0.0), 2000.0, 1000.0);
++        assert!((half.tilt.x - 0.5).abs() < 1e-5);
++        assert!((half.axis().x - 0.5).abs() < 1e-5);
++
++        // Far drags stop at full tilt, and dragging down walks backwards.
++        let far = Stick::new(origin, origin + Vec2::new(0.0, 900.0), 2000.0, 1000.0);
++        assert!((far.tilt.y - 1.0).abs() < 1e-5);
++        assert!((far.axis().y + 1.0).abs() < 1e-5);
++
++        // The knob moves inside the dead zone, the character does not.
++        let nudge = Stick::new(origin, origin + Vec2::new(8.0, 0.0), 2000.0, 1000.0);
++        assert!(nudge.tilt.x > 0.0);
++        assert_eq!(nudge.axis(), Vec2::zero());
++    }
++
++    #[test]
++    fn every_hotbar_slot_has_a_button() {
++        let ctx = Context {
++            controlling: true,
++            ..Context::default()
++        };
++        let mut view = View::default();
++        let mut found = Vec::new();
++        for _ in 0..2 {
++            let shown = shown_in(&ctx, view, 16.0 / 9.0, |key| key.to_owned());
++            found.extend(shown.iter().filter_map(|b| hotbar_index(b.action)));
++            view.toggle_slot_page();
++        }
++        found.sort_unstable();
++        assert_eq!(found, (0..10).collect::<Vec<_>>());
++        assert_eq!(hotbar_index(Some(Kind::Input(GameInput::Jump))), None);
++        assert_eq!(hotbar_index(None), None);
++    }
++
++    #[test]
++    fn bars_make_room_only_for_slots_at_the_bottom() {
++        let slot = |x: f32, y: f32| Shown {
++            index: 0,
++            id: "slot1",
++            icon: "slot1",
++            action: Some(Kind::Input(GameInput::Slot1)),
++            center: Vec2::new(x, y),
++            diameter: 0.1,
++            label: String::new(),
++            active: false,
++        };
++        let reach = |buttons: &[Shown]| slot_reach(buttons, 2.0, 0.33);
++        assert_eq!(reach(&[]), None);
++        // At the top, or at the bottom but off to the side.
++        assert_eq!(reach(&[slot(0.5, 0.175)]), Some(0.0));
++        assert_eq!(reach(&[slot(0.05, 0.92)]), Some(0.0));
++        let bottom = reach(&[slot(0.5, 0.92), slot(0.5, 0.175)]).unwrap();
++        assert!((bottom - 0.13).abs() < 1e-5);
++    }
+ }
+diff --git a/voxygen/src/session/mod.rs b/voxygen/src/session/mod.rs
+index 09a32405cc5bb3571f0eb4ca75e224140a153e11..32ac9da18ef048484ba670f753381af387845de9 100644
+--- a/voxygen/src/session/mod.rs
++++ b/voxygen/src/session/mod.rs
+@@ -255,6 +255,7 @@ impl SessionState {
+ 
+     #[cfg(target_os = "android")]
+     fn release_android_touches(&mut self, global_state: &mut GlobalState) {
++        self.hud.set_touch_stick(None);
+         for (_, control) in self.android_touches.drain() {
+             match control {
+                 AndroidTouchControl::Move { .. } | AndroidTouchControl::Dpad { .. } => {
+@@ -302,7 +303,10 @@ impl SessionState {
+ 
+         match phase {
+             TouchPhase::Started => {
+-                use crate::{hud::touch_buttons::Kind, launcher_config::Movement};
++                use crate::{
++                    hud::touch_buttons::{Kind, Stick},
++                    launcher_config::Movement,
++                };
+                 let control = if let Some(action) =
+                     android_touch_button(self.hud.touch_regions(), position, width, height)
+                 {
+@@ -334,10 +338,12 @@ impl SessionState {
+                     .filter(|zone| zone.claims(position, width, height))
+                 {
+                     let (control, axis) = match zone.mode {
+-                        Movement::Joystick => (
+-                            AndroidTouchControl::Move { origin: position },
+-                            Vec2::zero(),
+-                        ),
++                        Movement::Joystick => {
++                            self.hud.set_touch_stick(Some(Stick::new(
++                                position, position, width, height,
++                            )));
++                            (AndroidTouchControl::Move { origin: position }, Vec2::zero())
++                        },
+                         Movement::Dpad => {
+                             let center =
+                                 Vec2::new(zone.center.x * width, zone.center.y * height);
+@@ -364,18 +370,16 @@ impl SessionState {
+                 if let Some(control) = self.android_touches.get_mut(&id) {
+                     match control {
+                         AndroidTouchControl::Move { origin } => {
+-                            let radius = (height * 0.13).max(1.0);
+-                            let mut axis = (position - *origin) / radius;
+-                            if axis.magnitude_squared() < 0.01 {
+-                                axis = Vec2::zero();
+-                            } else if axis.magnitude_squared() > 1.0 {
+-                                axis = axis.normalized();
+-                            }
++                            let stick = crate::hud::touch_buttons::Stick::new(
++                                *origin, position, width, height,
++                            );
++                            self.hud.set_touch_stick(Some(stick));
++                            let axis = stick.axis();
+                             global_state.window.send_event(Event::AnalogGameInput(
+                                 AnalogGameInput::MovementX(axis.x),
+                             ));
+                             global_state.window.send_event(Event::AnalogGameInput(
+-                                AnalogGameInput::MovementY(-axis.y),
++                                AnalogGameInput::MovementY(axis.y),
+                             ));
+                         },
+                         AndroidTouchControl::Dpad { center, radius } => {
+@@ -413,6 +417,7 @@ impl SessionState {
+                 if let Some(control) = self.android_touches.remove(&id) {
+                     match control {
+                         AndroidTouchControl::Move { .. } | AndroidTouchControl::Dpad { .. } => {
++                            self.hud.set_touch_stick(None);
+                             global_state.window.send_event(Event::AnalogGameInput(
+                                 AnalogGameInput::MovementX(0.0),
+                             ));
