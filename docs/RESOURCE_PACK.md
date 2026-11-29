@@ -34,6 +34,10 @@ seluruhnya, termasuk gaya Piksel.
 
 ## Gambar tombol
 
+APK sudah membawa gambar piksel untuk semua tombol (folder
+`android-assets/voxygen/element/ui/touch/` di repo). Pack berisi nama berkas yang
+sama menggantikannya.
+
 Format PNG persegi, latar transparan, disarankan 256x256. Nama berkas harus persis
 seperti tabel. Tombol yang punya gambar tidak menampilkan teks lagi, jadi gambarnya
 harus bisa dikenali. Tombol tanpa gambar tetap memakai teks.

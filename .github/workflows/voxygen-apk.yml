@@ -115,6 +115,15 @@ jobs:
             echo "::warning::API GitLab menjawab '$api', commit yang dibuild '$commit'"
           fi
 
+      # Gambar tombol sentuh bawaan. Disalin setelah LFS selesai, karena berkas
+      # biasa di repo ini bukan bagian dari riwayat Veloren.
+      - name: Pasang gambar tombol
+        run: |
+          cp -R kit/android-assets/. src/assets/
+          count="$(find src/assets/voxygen/element/ui/touch -name '*.png' | wc -l)"
+          echo "$count gambar tombol dipasang"
+          test "$count" -ge 60
+
       # Kunci debug yang sama di setiap build, agar APK baru bisa menimpa yang lama.
       - uses: actions/cache@v4
         id: keystore
