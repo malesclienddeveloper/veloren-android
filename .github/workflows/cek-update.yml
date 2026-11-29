@@ -1,5 +1,8 @@
-# Mengecek tag `weekly` Veloren resmi secara berkala. Kalau berbeda dari APK
+# Mengecek versi Veloren resmi secara berkala lewat API update Airshipper
+# (launcher resmi Veloren): https://download.veloren.net/version/linux/x86_64/weekly
+# Isinya commit hash weekly yang dipakai server resmi. Kalau berbeda dari APK
 # terbaru di Releases, APK baru dibuild dari branch android-test.
+# Kalau API tidak bisa dihubungi, cadangannya tag `weekly` di GitLab Veloren.
 name: Cek update Veloren
 
 on:
@@ -24,6 +27,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       perlu: ${{ steps.banding.outputs.perlu }}
+      resmi: ${{ steps.banding.outputs.resmi }}
     env:
       HAS_SIGNING_KEY: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 != '' }}
     steps:
@@ -33,8 +37,16 @@ jobs:
           PAKSA: ${{ inputs.paksa }}
         run: |
           set -euo pipefail
-          resmi="$(git ls-remote https://gitlab.com/veloren/veloren.git \
-            'refs/tags/weekly' 'refs/tags/weekly^{}' | sort -k2 | tail -n1 | cut -f1)"
+          # Sumber utama: API Airshipper, launcher resmi Veloren. Endpoint ini
+          # yang dipakai Airshipper untuk menentukan build weekly terbaru.
+          resmi="$(curl -fsSL --retry 3 --max-time 30 \
+            'https://download.veloren.net/version/linux/x86_64/weekly' \
+            | tr -d '[:space:]' || true)"
+          if ! [[ "$resmi" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning::API Airshipper tidak menjawab commit valid; memakai tag weekly GitLab."
+            resmi="$(git ls-remote https://gitlab.com/veloren/veloren.git \
+              'refs/tags/weekly' 'refs/tags/weekly^{}' | sort -k2 | tail -n1 | cut -f1)"
+          fi
           test -n "$resmi"
           # Kosong kalau belum pernah ada rilis.
           terbit="$(curl -fsSL --retry 3 \
@@ -49,6 +61,7 @@ jobs:
             perlu=true
           fi
           echo "perlu=$perlu" >> "$GITHUB_OUTPUT"
+          echo "resmi=$resmi" >> "$GITHUB_OUTPUT"
 
   build:
     needs: cek
@@ -58,4 +71,5 @@ jobs:
     uses: malesclienddeveloper/veloren-android/.github/workflows/voxygen-apk.yml@android-test
     with:
       kit_ref: android-test
+      upstream_commit: ${{ needs.cek.outputs.resmi }}
     secrets: inherit
