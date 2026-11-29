@@ -1,0 +1,1024 @@
+diff --git a/android/app/src/main/java/net/veloren/android/ExitReport.java b/android/app/src/main/java/net/veloren/android/ExitReport.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..c68d68f5f78694dd7c146f70d2d47cb318acc464
+--- /dev/null
++++ b/android/app/src/main/java/net/veloren/android/ExitReport.java
+@@ -0,0 +1,110 @@
++package net.veloren.android;
++
++import java.io.File;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++
++/**
++ * Why the game closed the last time, in words for the player. Android records the reason
++ * (API 30 and later); the game adds the message of a Rust panic.
++ */
++final class ExitReport {
++    /** Written by the activity before it ends its process on purpose: the process id. */
++    static final String CLEAN_FILE = "clean-exit.txt";
++    /** Written by the game when it panics (see {@code android_log.rs}). */
++    static final String PANIC_FILE = "last-crash.txt";
++    private static final int PANIC_LIMIT = 4000;
++
++    // The values of android.app.ApplicationExitInfo.
++    static final int EXIT_SELF = 1;
++    static final int SIGNALED = 2;
++    static final int LOW_MEMORY = 3;
++    static final int CRASH = 4;
++    static final int CRASH_NATIVE = 5;
++    static final int ANR = 6;
++    static final int INITIALIZATION_FAILURE = 7;
++    static final int EXCESSIVE_RESOURCE_USAGE = 9;
++    static final int USER_REQUESTED = 10;
++    static final int OTHER = 13;
++
++    /** What happened, or null if the game was closed in the ordinary way. */
++    static String cause(int reason, int status, boolean onPurpose, boolean panicked) {
++        // A panic is a crash however the process ended afterwards.
++        if (panicked) {
++            return "Game mengalami error (panic).";
++        }
++        if (onPurpose) {
++            return null;
++        }
++        switch (reason) {
++            case EXIT_SELF:
++                return status == 0 ? null : "Game berhenti sendiri dengan kode " + status + ".";
++            case LOW_MEMORY:
++                return "Memori (RAM) HP habis, jadi Android menutup game. Turunkan jarak "
++                        + "pandang dan tutup aplikasi lain.";
++            case CRASH:
++                return "Bagian Android dari game mengalami error.";
++            case CRASH_NATIVE:
++                return "Game atau driver grafis HP crash (sinyal " + status + ").";
++            case ANR:
++                return "Game macet terlalu lama, lalu ditutup.";
++            case INITIALIZATION_FAILURE:
++                return "Game gagal dimulai.";
++            case EXCESSIVE_RESOURCE_USAGE:
++                return "Android menutup game karena pemakaian daya atau memori berlebihan.";
++            case SIGNALED:
++                return "Sistem mematikan game (sinyal " + status + "). Penyebab umumnya HP "
++                        + "terlalu panas atau memori penuh.";
++            case OTHER:
++                return "Sistem menutup game.";
++            default:
++                // Closed by the player, an update, a permission change and the like.
++                return null;
++        }
++    }
++
++    /** The start of the panic message, or an empty string if there is none. */
++    static String panic(File launcherDirectory) {
++        try {
++            byte[] bytes = Files.read(new File(launcherDirectory, PANIC_FILE));
++            String text = new String(bytes, StandardCharsets.UTF_8).trim();
++            return text.length() <= PANIC_LIMIT ? text : text.substring(0, PANIC_LIMIT) + "…";
++        } catch (IOException e) {
++            return "";
++        }
++    }
++
++    /** The process id in the clean exit file, or -1. */
++    static int cleanProcess(File launcherDirectory) {
++        try {
++            byte[] bytes = Files.read(new File(launcherDirectory, CLEAN_FILE));
++            return Integer.parseInt(new String(bytes, StandardCharsets.UTF_8).trim());
++        } catch (IOException | NumberFormatException e) {
++            return -1;
++        }
++    }
++
++    /** The last heat report in words, or an empty string. */
++    static String heat(File launcherDirectory) {
++        String text;
++        try {
++            text = new String(Files.read(new File(launcherDirectory, HeatWatch.FILE)),
++                    StandardCharsets.UTF_8);
++        } catch (IOException e) {
++            return "";
++        }
++        StringBuilder words = new StringBuilder();
++        for (String line : text.split("\n")) {
++            if (line.startsWith("level=")) {
++                words.append("Panas level ").append(line.substring(6).trim()).append(" dari 3");
++            } else if (line.startsWith("battery=")) {
++                words.append(words.length() > 0 ? ", " : "")
++                        .append("baterai ").append(line.substring(8).trim()).append(" °C");
++            }
++        }
++        return words.toString();
++    }
++
++    private ExitReport() {
++    }
++}
+diff --git a/android/app/src/main/java/net/veloren/android/HeatWatch.java b/android/app/src/main/java/net/veloren/android/HeatWatch.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..209a77e943e6a294fbb5d95d1ce02f226481a506
+--- /dev/null
++++ b/android/app/src/main/java/net/veloren/android/HeatWatch.java
+@@ -0,0 +1,46 @@
++package net.veloren.android;
++
++import java.util.Locale;
++
++/**
++ * How hot the phone is, from 0 (fine) to 3 (about to be closed by the system). The game
++ * reads the report and draws less while the level is up (see {@code thermal.rs}).
++ */
++final class HeatWatch {
++    static final String FILE = "heat.txt";
++    /** For values this phone does not report. */
++    static final int UNKNOWN = -1;
++
++    /**
++     * @param thermalStatus {@code PowerManager.getCurrentThermalStatus()}, 0 (none) to 6
++     * @param batteryTenths battery temperature in tenths of a degree Celsius
++     */
++    static int level(int thermalStatus, int batteryTenths) {
++        // The system's "light" is 1 and "severe" and everything beyond it is 3.
++        int system = Math.max(0, Math.min(thermalStatus, 3));
++        // Many phones never report a status, but all of them know the battery.
++        int battery;
++        if (batteryTenths >= 460) {
++            battery = 3;
++        } else if (batteryTenths >= 430) {
++            battery = 2;
++        } else if (batteryTenths >= 400) {
++            battery = 1;
++        } else {
++            battery = 0;
++        }
++        return Math.max(system, battery);
++    }
++
++    static String report(int thermalStatus, int batteryTenths) {
++        StringBuilder text = new StringBuilder("level=")
++                .append(level(thermalStatus, batteryTenths)).append('\n');
++        if (batteryTenths > 0) {
++            text.append(String.format(Locale.ROOT, "battery=%.1f\n", batteryTenths / 10.0));
++        }
++        return text.toString();
++    }
++
++    private HeatWatch() {
++    }
++}
+diff --git a/android/app/src/main/java/net/veloren/android/LauncherActivity.java b/android/app/src/main/java/net/veloren/android/LauncherActivity.java
+index 2783948cf2711fe552ba409a8fd4964c7ce59f59..c23bdcee470e8eb31a32218dd9315a6421d94243 100644
+--- a/android/app/src/main/java/net/veloren/android/LauncherActivity.java
++++ b/android/app/src/main/java/net/veloren/android/LauncherActivity.java
+@@ -1,9 +1,13 @@
+ package net.veloren.android;
+ 
+ import android.app.Activity;
++import android.app.ActivityManager;
+ import android.app.AlertDialog;
++import android.app.ApplicationExitInfo;
+ import android.app.DownloadManager;
+ import android.content.ActivityNotFoundException;
++import android.content.ClipData;
++import android.content.ClipboardManager;
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.SharedPreferences;
+@@ -63,6 +67,8 @@ public class LauncherActivity extends Activity {
+     private static final String APK_MIME = "application/vnd.android.package-archive";
+     private static final String PREF_ID = "downloadId";
+     private static final String PREF_CODE = "downloadCode";
++    /** Time of the last crash whose card the player closed. */
++    private static final String PREF_EXIT_SEEN = "exitSeen";
+     private static final String PREF_SHA = "downloadSha";
+     private static final int AUTO_START_SECONDS = 3;
+     private static final long SPARE_BYTES = 200L * 1024 * 1024;
+@@ -107,6 +113,7 @@ public class LauncherActivity extends Activity {
+     private final View[] pages = new View[PAGES.length];
+     private final Button[] tabs = new Button[PAGES.length];
+     private LinearLayout modeCard;
++    private LinearLayout exitCard;
+     private LinearLayout accountPage;
+     private Accounts accounts;
+     /** The fields of the account page, while it is the one shown. */
+@@ -143,6 +150,8 @@ public class LauncherActivity extends Activity {
+         packs = new ResourcePacks(launcherDirectory);
+         buildLayout();
+         showPage(0);
++        // Before the update check, which may start the game by itself.
++        refreshExit();
+ 
+         // The downloaded APK is large: delete it once it has been installed.
+         long downloaded = prefs.getLong(PREF_CODE, 0);
+@@ -157,6 +166,9 @@ public class LauncherActivity extends Activity {
+         super.onResume();
+         resumed = true;
+         secondsLeft = AUTO_START_SECONDS;
++        if (exitCard != null) {
++            refreshExit();
++        }
+         if (ticker != null) {
+             handler.post(ticker);
+         }
+@@ -351,6 +363,10 @@ public class LauncherActivity extends Activity {
+         Widgets.add(card, buttons);
+         Widgets.addWide(page, card);
+ 
++        exitCard = Widgets.card(this);
++        exitCard.setVisibility(View.GONE);
++        Widgets.addWide(page, exitCard);
++
+         modeCard = Widgets.card(this);
+         modeCard.setGravity(Gravity.CENTER_HORIZONTAL);
+         Widgets.addWide(page, modeCard);
+@@ -376,6 +392,71 @@ public class LauncherActivity extends Activity {
+         return page;
+     }
+ 
++    /** Explains a crash of the last game, until the player closes the card. */
++    private void refreshExit() {
++        File panicFile = new File(launcherDirectory, ExitReport.PANIC_FILE);
++        String panic = ExitReport.panic(launcherDirectory);
++        String cause = null;
++        String technical = "";
++        long when = 0;
++        boolean recorded = false;
++        // Older versions of the game ended in ways that look like crashes here; they
++        // left no heat report.
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
++                && new File(launcherDirectory, HeatWatch.FILE).isFile()) {
++            ActivityManager manager =
++                    (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
++            // Newest first.
++            for (ApplicationExitInfo exit : manager.getHistoricalProcessExitReasons(
++                    getPackageName(), 0, 16)) {
++                if (!exit.getProcessName().endsWith(":game")) {
++                    continue;
++                }
++                recorded = true;
++                cause = ExitReport.cause(exit.getReason(), exit.getStatus(),
++                        exit.getPid() == ExitReport.cleanProcess(launcherDirectory),
++                        !panic.isEmpty());
++                when = exit.getTimestamp();
++                technical = "alasan=" + exit.getReason() + " status=" + exit.getStatus()
++                        + " pss=" + exit.getPss() / 1024 + "MB " + exit.getDescription();
++                break;
++            }
++        }
++        if (!recorded && !panic.isEmpty()) {
++            cause = ExitReport.cause(ExitReport.CRASH, 0, false, true);
++            when = panicFile.lastModified();
++        }
++
++        exitCard.removeAllViews();
++        if (cause == null || when <= prefs.getLong(PREF_EXIT_SEEN, 0)) {
++            exitCard.setVisibility(View.GONE);
++            return;
++        }
++        exitCard.setVisibility(View.VISIBLE);
++        String heat = ExitReport.heat(launcherDirectory);
++        Widgets.addWide(exitCard,
++                Widgets.text(this, "Game terakhir tertutup sendiri", 16, Widgets.TEXT));
++        Widgets.addWide(exitCard, Widgets.text(this,
++                heat.isEmpty() ? cause : cause + "\n" + heat, 13, Widgets.MUTED));
++        String report = "Veloren " + installedCommit + "\n"
++                + Build.MANUFACTURER + " " + Build.MODEL + " (" + Build.HARDWARE
++                + "), Android " + Build.VERSION.RELEASE + "\n"
++                + cause + "\n" + technical + "\n" + heat + "\n" + panic;
++        final long seen = when;
++        LinearLayout row = Widgets.row(this);
++        row.addView(Widgets.button(this, "Salin laporan", () -> {
++            ClipboardManager clipboard =
++                    (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
++            clipboard.setPrimaryClip(ClipData.newPlainText("Laporan Veloren", report));
++            toast("Laporan disalin.");
++        }));
++        row.addView(Widgets.button(this, "Tutup", () -> {
++            prefs.edit().putLong(PREF_EXIT_SEEN, seen).apply();
++            exitCard.setVisibility(View.GONE);
++        }));
++        Widgets.add(exitCard, row);
++    }
++
+     private void refreshMode() {
+         modeCard.removeAllViews();
+         LinearLayout row = Widgets.row(this);
+@@ -752,6 +833,15 @@ public class LauncherActivity extends Activity {
+ 
+     private void refreshGraphics() {
+         graphicsPage.removeAllViews();
++        LinearLayout heat = choiceCard("Mode hemat panas",
++                "Saat HP panas, game menurunkan FPS lalu resolusi, dan menaikkannya lagi "
++                        + "setelah dingin.");
++        LinearLayout heatRow = Widgets.row(this);
++        choice(heatRow, "Nyala", config.heatGuard, () -> setHeatGuard(true));
++        choice(heatRow, "Mati", !config.heatGuard, () -> setHeatGuard(false));
++        Widgets.add(heat, heatRow);
++        Widgets.addWide(graphicsPage, heat);
++
+         LinearLayout blocks = choiceCard("Gaya blok",
+                 "Piksel: kotak-kotak kecil ala game balok. Bata: pola bata. "
+                         + "Diterapkan saat game dibuka.");
+@@ -828,6 +918,12 @@ public class LauncherActivity extends Activity {
+         Widgets.addWide(graphicsPage, shadow);
+     }
+ 
++    private void setHeatGuard(boolean on) {
++        config.heatGuard = on;
++        saveConfig();
++        refreshGraphics();
++    }
++
+     private void blockStyle(LinearLayout row, String label, String style) {
+         choice(row, label, config.blockStyle.equals(style), () -> {
+             config.blockStyle = style;
+@@ -951,7 +1047,9 @@ public class LauncherActivity extends Activity {
+ 
+     private void upToDate() {
+         // Do not leave for the game while the player is busy elsewhere in the launcher.
++        // A crash report is there to be read first.
+         if (!config.autoStart || packsBusy || editor != null
++                || exitCard.getVisibility() == View.VISIBLE
+                 || pages[MAIN_PAGE].getVisibility() != View.VISIBLE) {
+             show("Sudah versi terbaru", "", button("Cek lagi", this::checkForUpdate));
+             return;
+diff --git a/android/app/src/main/java/net/veloren/android/LauncherConfig.java b/android/app/src/main/java/net/veloren/android/LauncherConfig.java
+index 482f71b9682103c9b91e817b2145835b13e177af..ad94c69347440f23f6d5e47aa5089b33a41ec71e 100644
+--- a/android/app/src/main/java/net/veloren/android/LauncherConfig.java
++++ b/android/app/src/main/java/net/veloren/android/LauncherConfig.java
+@@ -139,6 +139,9 @@ final class LauncherConfig {
+     int maxFps = 30;
+     boolean shadows = true;
+ 
++    /** Draw less while the phone is hot. */
++    boolean heatGuard = true;
++
+     /** 0 leaves the block style as the game has it. */
+     long blocksRevision;
+     /** "original", "brick" or "pixel". */
+@@ -232,6 +235,7 @@ final class LauncherConfig {
+             line(text, "perf.max_fps", String.valueOf(maxFps));
+             line(text, "perf.shadows", shadows ? "1" : "0");
+         }
++        line(text, "heat.guard", heatGuard ? "1" : "0");
+         if (blocksRevision != 0) {
+             line(text, "blocks.revision", String.valueOf(blocksRevision));
+             line(text, "blocks.style", blockStyle);
+@@ -298,6 +302,9 @@ final class LauncherConfig {
+                     case "perf.shadows":
+                         config.shadows = !value.equals("0");
+                         break;
++                    case "heat.guard":
++                        config.heatGuard = !value.equals("0");
++                        break;
+                     case "blocks.revision":
+                         config.blocksRevision = Long.parseLong(value);
+                         break;
+diff --git a/android/app/src/main/java/net/veloren/android/SystemBars.java b/android/app/src/main/java/net/veloren/android/SystemBars.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..1dd2acb2525550af444b531bd911ea8be94fef77
+--- /dev/null
++++ b/android/app/src/main/java/net/veloren/android/SystemBars.java
+@@ -0,0 +1,40 @@
++package net.veloren.android;
++
++import android.os.Build;
++import android.view.View;
++import android.view.Window;
++import android.view.WindowInsets;
++import android.view.WindowInsetsController;
++
++/** Gives a window the whole screen. */
++final class SystemBars {
++    /**
++     * Hides the status and navigation bars; a swipe from the edge shows them for a moment.
++     * Android brings them back after dialogs and app switches, so call this again then.
++     */
++    @SuppressWarnings("deprecation")
++    static void hide(Window window) {
++        // Creates the decor view, without which there is no insets controller.
++        View decor = window.getDecorView();
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
++            // The content keeps its size whether the bars are showing or not.
++            window.setDecorFitsSystemWindows(false);
++            WindowInsetsController controller = decor.getWindowInsetsController();
++            if (controller != null) {
++                controller.setSystemBarsBehavior(
++                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
++                controller.hide(WindowInsets.Type.systemBars());
++            }
++        } else {
++            decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
++                    | View.SYSTEM_UI_FLAG_FULLSCREEN
++                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
++                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
++                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
++                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
++        }
++    }
++
++    private SystemBars() {
++    }
++}
+diff --git a/android/app/src/main/java/net/veloren/android/VelorenGameActivity.java b/android/app/src/main/java/net/veloren/android/VelorenGameActivity.java
+index 859a709ce7ab97267aa972eb263fd18c77486cad..35c480068fd738bb7e08220d9d8f1dec195ee241 100644
+--- a/android/app/src/main/java/net/veloren/android/VelorenGameActivity.java
++++ b/android/app/src/main/java/net/veloren/android/VelorenGameActivity.java
+@@ -3,10 +3,15 @@ package net.veloren.android;
+ import android.app.Dialog;
+ import android.app.NativeActivity;
+ import android.content.Context;
++import android.content.Intent;
++import android.content.IntentFilter;
+ import android.graphics.drawable.ColorDrawable;
++import android.os.BatteryManager;
++import android.os.Build;
+ import android.os.Bundle;
+ import android.os.Handler;
+ import android.os.Looper;
++import android.os.PowerManager;
+ import android.os.Process;
+ import android.text.InputType;
+ import android.view.Gravity;
+@@ -23,6 +28,7 @@ import android.widget.Toast;
+ 
+ import java.io.File;
+ import java.io.IOException;
++import java.nio.charset.StandardCharsets;
+ 
+ /**
+  * The game itself. It runs in its own process (see the manifest) which is ended together
+@@ -30,9 +36,12 @@ import java.io.IOException;
+  *
+  * <p>A NativeActivity gets no text from the soft keyboard, so while the game wants text
+  * (see {@link TextBridge}) a normal Android text field is shown on top of it.
++ *
++ * <p>It also keeps the system bars away and tells the game how hot the phone is.
+  */
+ public class VelorenGameActivity extends NativeActivity {
+     private static final long POLL_MILLIS = 150;
++    private static final long HEAT_MILLIS = 5000;
+ 
+     private final Handler handler = new Handler(Looper.getMainLooper());
+     private final Runnable poll = new Runnable() {
+@@ -42,38 +51,98 @@ public class VelorenGameActivity extends NativeActivity {
+             handler.postDelayed(this, POLL_MILLIS);
+         }
+     };
++    private final Runnable heatPoll = new Runnable() {
++        @Override
++        public void run() {
++            reportHeat();
++            handler.postDelayed(this, HEAT_MILLIS);
++        }
++    };
++    private File launcherDirectory;
++    private String lastHeat;
+     private TextBridge bridge;
+     private Dialog textDialog;
+ 
+     @Override
+     protected void onCreate(Bundle savedState) {
++        launcherDirectory = new File(getFilesDir(), "launcher");
++        // Left over from the last run. Removed before the game starts, so that
++        // nothing it writes is lost; usually absent.
++        new File(launcherDirectory, ExitReport.PANIC_FILE).delete();
++        new File(launcherDirectory, ExitReport.CLEAN_FILE).delete();
++        // Also tells the launcher that this game leaves what it needs for a report.
++        reportHeat();
+         super.onCreate(savedState);
+-        bridge = new TextBridge(new File(getFilesDir(), "launcher"));
++        SystemBars.hide(getWindow());
++        bridge = new TextBridge(launcherDirectory);
++    }
++
++    @Override
++    public void onWindowFocusChanged(boolean focused) {
++        super.onWindowFocusChanged(focused);
++        if (focused) {
++            SystemBars.hide(getWindow());
++        }
+     }
+ 
+     @Override
+     protected void onResume() {
+         super.onResume();
++        SystemBars.hide(getWindow());
+         handler.post(poll);
++        handler.post(heatPoll);
+     }
+ 
+     @Override
+     protected void onPause() {
+         handler.removeCallbacks(poll);
++        handler.removeCallbacks(heatPoll);
+         super.onPause();
+     }
+ 
+     @Override
+     protected void onDestroy() {
+         handler.removeCallbacks(poll);
++        handler.removeCallbacks(heatPoll);
+         closeTextDialog();
+         boolean finishing = isFinishing();
+         super.onDestroy();
+         if (finishing) {
++            // Tells the launcher that this end is no crash.
++            write(ExitReport.CLEAN_FILE, String.valueOf(Process.myPid()));
+             Process.killProcess(Process.myPid());
+         }
+     }
+ 
++    private void reportHeat() {
++        int status = HeatWatch.UNKNOWN;
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++            PowerManager power = (PowerManager) getSystemService(Context.POWER_SERVICE);
++            status = power.getCurrentThermalStatus();
++        }
++        // Without a receiver this only returns the latest battery state.
++        Intent battery = registerReceiver(
++                null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
++        int temperature = battery == null ? HeatWatch.UNKNOWN
++                : battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, HeatWatch.UNKNOWN);
++        String report = HeatWatch.report(status, temperature);
++        if (!report.equals(lastHeat) && write(HeatWatch.FILE, report)) {
++            lastHeat = report;
++        }
++    }
++
++    /** The game goes on without these files, so a failure is only reported back. */
++    private boolean write(String name, String text) {
++        try {
++            Files.writeAtomically(new File(launcherDirectory, name),
++                    text.getBytes(StandardCharsets.UTF_8));
++            return true;
++        } catch (IOException e) {
++            android.util.Log.w("veloren", "Cannot write " + name, e);
++            return false;
++        }
++    }
++
+     private void followGame() {
+         boolean wanted = bridge.wanted();
+         if (wanted && textDialog == null) {
+@@ -130,6 +199,8 @@ public class VelorenGameActivity extends NativeActivity {
+                 | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
+         textDialog = dialog;
+         dialog.show();
++        // The dialog has a window of its own, with bars of its own.
++        SystemBars.hide(window);
+         window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                 ViewGroup.LayoutParams.WRAP_CONTENT);
+         field.requestFocus();
+diff --git a/common/state/src/state.rs b/common/state/src/state.rs
+index eabb2af2ed9ee7cb5665e4647f08128b66fd09ea..ee871df292e02be123040edcdabdca2ce01834ed 100644
+--- a/common/state/src/state.rs
++++ b/common/state/src/state.rs
+@@ -407,7 +407,12 @@ impl State {
+         ecs.insert(RtsimGizmos::default());
+ 
+         let num_cpu = num_cpus::get() as u64;
+-        let slow_limit = (num_cpu / 2 + num_cpu / 4).max(1);
++        let slow_limit = if cfg!(target_os = "android") {
++            // Leaves cores idle so that a phone stays cooler.
++            (num_cpu / 2).max(1)
++        } else {
++            (num_cpu / 2 + num_cpu / 4).max(1)
++        };
+         tracing::trace!(?slow_limit, "Slow Thread limit");
+         ecs.insert(SlowJobPool::new(slow_limit, 10_000, thread_pool));
+ 
+diff --git a/voxygen/src/android_log.rs b/voxygen/src/android_log.rs
+index 104af47bec136c1104b7af8becb0669850222cc2..5421c3741b7d53acc4a5cbbc8e86d68e007f9b4c 100644
+--- a/voxygen/src/android_log.rs
++++ b/voxygen/src/android_log.rs
+@@ -9,6 +9,8 @@
+ use std::{
+     ffi::{CString, c_char, c_int},
+     panic::PanicHookInfo,
++    path::PathBuf,
++    sync::OnceLock,
+ };
+ 
+ const TAG: &str = "veloren";
+@@ -44,6 +46,11 @@ fn write_log(priority: c_int, message: &str) {
+ /// hook.
+ pub fn stage(message: &str) { write_log(INFO, &format!("[stage] {message}")); }
+ 
++static CRASH_FILE: OnceLock<PathBuf> = OnceLock::new();
++
++/// Also writes the first panic to `file`, for players without access to logcat.
++pub fn keep_panics_in(file: PathBuf) { let _ = CRASH_FILE.set(file); }
++
+ /// Install a panic hook that reports panics to logcat.
+ ///
+ /// Must run before anything else in `android_main`. The regular
+@@ -74,9 +81,13 @@ pub fn install_panic_hook() {
+             format!("{:?}", backtrace::Backtrace::new())
+         }))
+         .unwrap_or_else(|_| "<backtrace unavailable>".to_string());
+-        write_log(
+-            ERROR,
+-            &format!("VELOREN PANICKED: {reason}\n at {location}\n{backtrace}"),
+-        );
++        let report = format!("VELOREN PANICKED: {reason}\n at {location}\n{backtrace}");
++        write_log(ERROR, &report);
++        // Later panics usually follow from the first one, so that one is kept.
++        if let Some(file) = CRASH_FILE.get()
++            && !file.exists()
++        {
++            let _ = std::fs::write(file, &report);
++        }
+     }));
+ }
+diff --git a/voxygen/src/launcher_config.rs b/voxygen/src/launcher_config.rs
+index 0baf744db2858751ec8ffe7fa8dd58ae24aee4c0..495c4b8ed0ee2d9c85088e182b1763932c35c3e2 100644
+--- a/voxygen/src/launcher_config.rs
++++ b/voxygen/src/launcher_config.rs
+@@ -10,6 +10,7 @@
+ //! perf.render_scale=0.5
+ //! blocks.revision=4
+ //! blocks.style=pixel           (or original, brick)
++//! heat.guard=1                 (0 keeps full speed on a hot phone)
+ //! ```
+ //!
+ //! Offsets and rows are fractions of the screen height; the anchor says whether
+@@ -84,6 +85,8 @@ pub struct LauncherConfig {
+     pub buttons: HashMap<String, Placed>,
+     pub graphics: Graphics,
+     pub blocks: Blocks,
++    /// Draw less while the phone is hot.
++    pub heat_guard: bool,
+ }
+ 
+ impl Default for LauncherConfig {
+@@ -94,6 +97,7 @@ impl Default for LauncherConfig {
+             buttons: HashMap::new(),
+             graphics: Graphics::default(),
+             blocks: Blocks::default(),
++            heat_guard: true,
+         }
+     }
+ }
+@@ -155,6 +159,7 @@ impl LauncherConfig {
+                     graphics.max_fps = value.parse().ok().map(|v: u32| v.clamp(15, 120));
+                 },
+                 "perf.shadows" => graphics.shadows = Some(value != "0"),
++                "heat.guard" => config.heat_guard = value != "0",
+                 "blocks.revision" => config.blocks.revision = value.parse().unwrap_or(0),
+                 "blocks.style" => {
+                     config.blocks.style = match value {
+@@ -284,6 +289,13 @@ mod tests {
+         std::fs::remove_dir_all(&dir).unwrap();
+     }
+ 
++    #[test]
++    fn heat_guard_is_on_unless_switched_off() {
++        assert!(LauncherConfig::parse("").heat_guard);
++        assert!(LauncherConfig::parse("heat.guard=1\n").heat_guard);
++        assert!(!LauncherConfig::parse("heat.guard=0\n").heat_guard);
++    }
++
+     #[test]
+     fn graphics_apply_once_per_revision() {
+         let dir = std::env::temp_dir().join(format!("launcher-config-{}", std::process::id()));
+diff --git a/voxygen/src/lib.rs b/voxygen/src/lib.rs
+index 50c20820a5c321e04adabafafe09eb2a67af89ef..60d551089eca1dd5c9c76b734bee254cee49925a 100644
+--- a/voxygen/src/lib.rs
++++ b/voxygen/src/lib.rs
+@@ -38,6 +38,9 @@ pub mod session;
+ pub mod settings;
+ #[cfg(feature = "singleplayer")]
+ pub mod singleplayer;
++// Tested everywhere; only used on phones.
++#[cfg_attr(not(target_os = "android"), allow(dead_code))]
++pub(crate) mod thermal;
+ pub mod window;
+ 
+ /// Entry point used by Android's NativeActivity loader.
+@@ -72,6 +75,11 @@ pub fn android_main(app: winit::platform::android::activity::AndroidApp) {
+             crate::android_log::stage("resource packs enabled");
+         }
+         launcher_config::load(&launcher);
++        // The launcher shows this after a crash.
++        android_log::keep_panics_in(launcher.join("last-crash.txt"));
++        if launcher_config::current().heat_guard {
++            thermal::start(&launcher);
++        }
+         // Early, so that a password does not stay on disk while assets unpack.
+         launcher_bridge::start(&launcher);
+     }
+diff --git a/voxygen/src/render/renderer/mod.rs b/voxygen/src/render/renderer/mod.rs
+index c460c7cb7374189f533c7814f42a2ef69b7718a5..0e852755f4285f893d58459e409ec4e2b1dd0adc 100644
+--- a/voxygen/src/render/renderer/mod.rs
++++ b/voxygen/src/render/renderer/mod.rs
+@@ -193,6 +193,8 @@ pub struct Renderer {
+     present_modes: Vec<PresentMode>,
+     /// Cached max texture size.
+     max_texture_size: u32,
++    /// Share of the chosen render resolution in use (see `set_heat_scale`).
++    heat_scale: f32,
+ }
+ 
+ impl Renderer {
+@@ -683,6 +685,7 @@ impl Renderer {
+ 
+             present_modes,
+             max_texture_size,
++            heat_scale: 1.0,
+         })
+     }
+ 
+@@ -829,11 +832,13 @@ impl Renderer {
+             self.surface.configure(&self.device, &self.surface_config);
+ 
+             // Resize other render targets
++            let mut scaled_modes = self.other_modes.clone();
++            scaled_modes.upscale_mode.factor = self.upscale_factor();
+             let (views, bloom_sizes) = Self::create_rt_views(
+                 &self.device,
+                 (dims.x, dims.y),
+                 &self.pipeline_modes,
+-                &self.other_modes,
++                &scaled_modes,
+                 self.intermediate_format,
+             );
+             self.views = views;
+@@ -1106,10 +1111,23 @@ impl Renderer {
+     /// Get the internal resolution of the render target.
+     pub fn internal_resolution(&self) -> Vec2<u32> {
+         self.resolution
+-            .map(|e| e as f32 * self.other_modes.upscale_mode.factor)
++            .map(|e| e as f32 * self.upscale_factor())
+             .as_()
+     }
+ 
++    /// The chosen render scale, reduced while a phone is hot.
++    fn upscale_factor(&self) -> f32 { self.other_modes.upscale_mode.factor * self.heat_scale }
++
++    /// Draws the world with this share of the chosen render resolution, to ease
++    /// the load on a hot phone. The setting itself is not changed.
++    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
++    pub fn set_heat_scale(&mut self, scale: f32) {
++        if self.heat_scale != scale {
++            self.heat_scale = scale;
++            self.on_resize(self.resolution);
++        }
++    }
++
+     /// Get the resolution of the shadow render target.
+     pub fn get_shadow_resolution(&self) -> (Vec2<u32>, Vec2<u32>) {
+         match &self.state {
+diff --git a/voxygen/src/run.rs b/voxygen/src/run.rs
+index c67c020e3aed4ff880fbae24aee80ee4d837200c..6a2af6205bade7253ce9d664e3e22b9eae1b5cfe 100644
+--- a/voxygen/src/run.rs
++++ b/voxygen/src/run.rs
+@@ -233,9 +233,19 @@ fn handle_main_events_cleared(
+         global_state.window.refresh_surface();
+     }
+ 
++    // How hot the phone is, from 0 to 3.
++    #[cfg(target_os = "android")]
++    let heat = crate::thermal::current();
++
+     if can_render && let Some(last) = states.last_mut() {
+         capped_fps = last.capped_fps();
+ 
++        #[cfg(target_os = "android")]
++        global_state
++            .window
++            .renderer_mut()
++            .set_heat_scale(crate::thermal::render_scale(heat));
++
+         span!(guard, "Render");
+ 
+         #[cfg(feature = "egui-ui")]
+@@ -294,7 +304,8 @@ fn handle_main_events_cleared(
+             max_background_fps
+         };
+ 
+-        const TITLE_SCREEN_FPS_CAP: u32 = 60;
++        // Menus need even less on a phone, where every frame costs heat.
++        const TITLE_SCREEN_FPS_CAP: u32 = if cfg!(target_os = "android") { 30 } else { 60 };
+ 
+         let target_fps = if capped_fps {
+             u32::min(TITLE_SCREEN_FPS_CAP, max_fps_focus_adjusted)
+@@ -302,6 +313,18 @@ fn handle_main_events_cleared(
+             max_fps_focus_adjusted
+         };
+ 
++        // Nothing is drawn without a window, and a hot phone gets fewer frames.
++        #[cfg(target_os = "android")]
++        let target_fps = {
++            const HIDDEN_FPS: u32 = 10;
++            let limit = if can_render {
++                crate::thermal::fps_limit(heat)
++            } else {
++                Some(HIDDEN_FPS)
++            };
++            limit.map_or(target_fps, |limit| target_fps.min(limit))
++        };
++
+         global_state
+             .clock
+             .set_target_dt(Duration::from_secs_f64(1.0 / target_fps as f64));
+diff --git a/voxygen/src/scene/terrain/mod.rs b/voxygen/src/scene/terrain/mod.rs
+index bc3113493a973f87cfb4b658c2cb4ce87c9246dd..95e0bb7de10151bd7b0e96fa5431ac085fdb0bc8 100644
+--- a/voxygen/src/scene/terrain/mod.rs
++++ b/voxygen/src/scene/terrain/mod.rs
+@@ -1026,6 +1026,8 @@ impl<V: RectRasterableVol> Terrain<V> {
+         // Limit ourselves to u16::MAX even if larger textures are supported.
+         let max_texture_size = renderer.max_texture_size();
+         let meshing_cores = match num_cpus::get() as u64 {
++            // A phone heats up, and then slows down, with every fast core busy.
++            n if cfg!(target_os = "android") => (n / 4).max(1),
+             n if n < 4 => 1,
+             n if n < 8 => n - 3,
+             n => n - 4,
+diff --git a/voxygen/src/thermal.rs b/voxygen/src/thermal.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7f30082c9233d55c9fd9f3fae2b1979a29b70322
+--- /dev/null
++++ b/voxygen/src/thermal.rs
+@@ -0,0 +1,181 @@
++//! Eases the load while a phone is hot.
++//!
++//! A hot phone throttles its processor and in the end the system closes the
++//! game. The activity writes how hot the device is to `<launcher>/heat.txt` (a
++//! line `level=0` to `level=3`, see `HeatWatch.java`) and the game answers by
++//! drawing fewer frames and, when it gets worse, fewer pixels. Nothing is saved
++//! to the settings: both come back once the phone has cooled down.
++
++use std::{
++    path::{Path, PathBuf},
++    sync::{Mutex, OnceLock},
++    time::{Duration, Instant},
++};
++
++const FILE: &str = "heat.txt";
++/// The hottest level.
++pub const HOTTEST: u8 = 3;
++/// How often the file is read.
++const READ_EVERY: Duration = Duration::from_secs(2);
++/// A cooler level has to last this long before it counts, so that the picture
++/// does not switch back and forth around a threshold.
++const COOL_DOWN: Duration = Duration::from_secs(45);
++
++/// The frame rate at each level, if it is limited.
++pub fn fps_limit(level: u8) -> Option<u32> {
++    match level {
++        0 => None,
++        1 => Some(30),
++        2 => Some(24),
++        _ => Some(20),
++    }
++}
++
++/// The share of the chosen render resolution used at each level.
++pub fn render_scale(level: u8) -> f32 {
++    match level {
++        0 | 1 => 1.0,
++        2 => 0.8,
++        _ => 0.65,
++    }
++}
++
++/// The level in the activity's file, or `None` if the text has none.
++fn parse(text: &str) -> Option<u8> {
++    text.lines()
++        .find_map(|line| line.trim().strip_prefix("level="))
++        .and_then(|level| level.trim().parse::<u8>().ok())
++        .map(|level| level.min(HOTTEST))
++}
++
++/// Follows the reported level: up at once, down only after [`COOL_DOWN`].
++#[derive(Debug, Default)]
++pub struct Monitor {
++    file: PathBuf,
++    level: u8,
++    read_at: Option<Instant>,
++    /// Since when a lower level has been reported, and the highest one in that
++    /// time.
++    cooling: Option<(Instant, u8)>,
++}
++
++impl Monitor {
++    pub fn new(launcher_dir: &Path) -> Self {
++        Self {
++            file: launcher_dir.join(FILE),
++            ..Self::default()
++        }
++    }
++
++    /// The level to act on at `now`.
++    pub fn level(&mut self, now: Instant) -> u8 {
++        if self
++            .read_at
++            .is_some_and(|at| now.saturating_duration_since(at) < READ_EVERY)
++        {
++            return self.level;
++        }
++        self.read_at = Some(now);
++        // Without a readable report nothing changes.
++        if let Some(reported) = std::fs::read_to_string(&self.file)
++            .ok()
++            .and_then(|text| parse(&text))
++        {
++            self.observe(reported, now);
++        }
++        self.level
++    }
++
++    fn observe(&mut self, reported: u8, now: Instant) {
++        if reported >= self.level {
++            self.level = reported;
++            self.cooling = None;
++            return;
++        }
++        let (since, highest) = match self.cooling {
++            Some((since, highest)) => (since, highest.max(reported)),
++            None => (now, reported),
++        };
++        if now.saturating_duration_since(since) >= COOL_DOWN {
++            self.level = highest;
++            self.cooling = None;
++        } else {
++            self.cooling = Some((since, highest));
++        }
++    }
++}
++
++static MONITOR: OnceLock<Mutex<Monitor>> = OnceLock::new();
++
++/// Starts following the activity's reports. Without this the level stays 0.
++pub fn start(launcher_dir: &Path) {
++    let _ = MONITOR.set(Mutex::new(Monitor::new(launcher_dir)));
++}
++
++/// The level to act on now.
++pub fn current() -> u8 {
++    MONITOR
++        .get()
++        .and_then(|monitor| monitor.lock().ok())
++        .map_or(0, |mut monitor| monitor.level(Instant::now()))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn reads_the_level() {
++        assert_eq!(parse("level=2\nbattery=41.5\n"), Some(2));
++        assert_eq!(parse("level=9"), Some(HOTTEST));
++        assert_eq!(parse("battery=41.5\n"), None);
++        assert_eq!(parse("level=x"), None);
++        assert_eq!(parse(""), None);
++    }
++
++    #[test]
++    fn limits_get_stricter_with_heat() {
++        assert_eq!(fps_limit(0), None);
++        for level in 1..HOTTEST {
++            assert!(fps_limit(level + 1) < fps_limit(level));
++            assert!(render_scale(level + 1) <= render_scale(level));
++        }
++        assert_eq!(render_scale(0), 1.0);
++    }
++
++    #[test]
++    fn heats_up_at_once_and_cools_down_slowly() {
++        let start = Instant::now();
++        let at = |seconds| start + Duration::from_secs(seconds);
++        let mut monitor = Monitor::default();
++        monitor.observe(2, at(0));
++        assert_eq!(monitor.level, 2);
++        // A short dip changes nothing.
++        monitor.observe(0, at(10));
++        monitor.observe(1, at(30));
++        assert_eq!(monitor.level, 2);
++        // The dip lasted: take the highest level seen meanwhile.
++        monitor.observe(0, at(56));
++        assert_eq!(monitor.level, 1);
++        // Heating up again forgets the dip.
++        monitor.observe(0, at(60));
++        monitor.observe(3, at(70));
++        monitor.observe(0, at(110));
++        assert_eq!(monitor.level, 3);
++    }
++
++    #[test]
++    fn follows_the_file() {
++        let dir = std::env::temp_dir().join(format!("launcher-heat-{}", std::process::id()));
++        std::fs::create_dir_all(&dir).unwrap();
++        let start = Instant::now();
++        let mut monitor = Monitor::new(&dir);
++        assert_eq!(monitor.level(start), 0);
++        std::fs::write(dir.join(FILE), "level=3\n").unwrap();
++        // Not read again right away.
++        assert_eq!(monitor.level(start + Duration::from_millis(500)), 0);
++        assert_eq!(monitor.level(start + Duration::from_secs(3)), 3);
++        std::fs::remove_dir_all(&dir).unwrap();
++        assert_eq!(monitor.level(start + Duration::from_secs(60)), 3);
++    }
++}
