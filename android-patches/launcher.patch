@@ -425,10 +425,10 @@ index 00000000..9247982b
 +}
 diff --git a/android/app/src/main/java/net/veloren/android/LauncherActivity.java b/android/app/src/main/java/net/veloren/android/LauncherActivity.java
 new file mode 100644
-index 00000000..b17b9547
+index 00000000..08d58cad
 --- /dev/null
 +++ b/android/app/src/main/java/net/veloren/android/LauncherActivity.java
-@@ -0,0 +1,1111 @@
+@@ -0,0 +1,1131 @@
 +package net.veloren.android;
 +
 +import android.app.Activity;
@@ -1008,6 +1008,16 @@ index 00000000..b17b9547
 +
 +    private void refreshGraphics() {
 +        graphicsPage.removeAllViews();
++        LinearLayout blocks = choiceCard("Gaya blok",
++                "Piksel: kotak-kotak kecil ala game balok. Bata: pola bata. "
++                        + "Diterapkan saat game dibuka.");
++        LinearLayout blocksRow = Widgets.row(this);
++        blockStyle(blocksRow, "Asli", "original");
++        blockStyle(blocksRow, "Bata", "brick");
++        blockStyle(blocksRow, "Piksel", "pixel");
++        Widgets.add(blocks, blocksRow);
++        Widgets.addWide(graphicsPage, blocks);
++
 +        boolean ours = config.graphicsRevision != 0;
 +        LinearLayout presets = choiceCard("Optimasi", ours
 +                ? "Diterapkan sekali saat game dibuka; perubahan di menu game tetap disimpan."
@@ -1072,6 +1082,16 @@ index 00000000..b17b9547
 +        });
 +        Widgets.add(shadow, shadowRow);
 +        Widgets.addWide(graphicsPage, shadow);
++    }
++
++    private void blockStyle(LinearLayout row, String label, String style) {
++        choice(row, label, config.blockStyle.equals(style), () -> {
++            config.blockStyle = style;
++            // Its own revision: performance choices are not applied again.
++            config.blocksRevision = System.currentTimeMillis();
++            saveConfig();
++            refreshGraphics();
++        });
 +    }
 +
 +    private void preset(LinearLayout row, String label, float scale, int distance, int fps,
@@ -1542,10 +1562,10 @@ index 00000000..b17b9547
 +}
 diff --git a/android/app/src/main/java/net/veloren/android/LauncherConfig.java b/android/app/src/main/java/net/veloren/android/LauncherConfig.java
 new file mode 100644
-index 00000000..1c333d22
+index 00000000..307a1ade
 --- /dev/null
 +++ b/android/app/src/main/java/net/veloren/android/LauncherConfig.java
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,333 @@
 +package net.veloren.android;
 +
 +import java.io.File;
@@ -1687,6 +1707,11 @@ index 00000000..1c333d22
 +    int maxFps = 30;
 +    boolean shadows = true;
 +
++    /** 0 leaves the block style as the game has it. */
++    long blocksRevision;
++    /** "original", "brick" or "pixel". */
++    String blockStyle = "original";
++
 +    /** A fresh configuration: the Minecraft-like layout. */
 +    static LauncherConfig defaults() {
 +        LauncherConfig config = new LauncherConfig();
@@ -1751,6 +1776,10 @@ index 00000000..1c333d22
 +            line(text, "perf.max_fps", String.valueOf(maxFps));
 +            line(text, "perf.shadows", shadows ? "1" : "0");
 +        }
++        if (blocksRevision != 0) {
++            line(text, "blocks.revision", String.valueOf(blocksRevision));
++            line(text, "blocks.style", blockStyle);
++        }
 +        return text.toString();
 +    }
 +
@@ -1802,6 +1831,14 @@ index 00000000..1c333d22
 +                        break;
 +                    case "perf.shadows":
 +                        config.shadows = !value.equals("0");
++                        break;
++                    case "blocks.revision":
++                        config.blocksRevision = Long.parseLong(value);
++                        break;
++                    case "blocks.style":
++                        if (value.matches("original|brick|pixel")) {
++                            config.blockStyle = value;
++                        }
 +                        break;
 +                    default:
 +                        break;

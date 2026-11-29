@@ -1,5 +1,5 @@
 diff --git a/voxygen/src/app.rs b/voxygen/src/app.rs
-index 928960df..a3121d51 100644
+index 928960df..fe32bb46 100644
 --- a/voxygen/src/app.rs
 +++ b/voxygen/src/app.rs
 @@ -124,6 +124,14 @@ pub fn run(
@@ -17,7 +17,7 @@ index 928960df..a3121d51 100644
      settings.display_warnings();
  
      panic_handler::set_panic_hook(log_filename, logs_dir);
-@@ -274,6 +282,48 @@ pub fn run(
+@@ -274,6 +282,76 @@ pub fn run(
      run::run(global_state, event_loop).unwrap();
  }
  
@@ -28,38 +28,66 @@ index 928960df..a3121d51 100644
 +    config_dir: &std::path::Path,
 +    settings: &mut Settings,
 +) {
-+    use crate::{launcher_config, render::ShadowMode, settings::Fps};
++    use crate::{
++        launcher_config::{self, BlockStyle},
++        render::{ExperimentalShader, ShadowMode},
++        settings::Fps,
++    };
 +
 +    let choices = launcher_config::current().graphics;
-+    if !launcher_config::graphics_pending(launcher_dir, &choices) {
++    let blocks = launcher_config::current().blocks;
++    let apply_choices = launcher_config::graphics_pending(launcher_dir, &choices);
++    let apply_blocks = launcher_config::blocks_pending(launcher_dir, &blocks);
++    if !apply_choices && !apply_blocks {
 +        return;
 +    }
 +    let graphics = &mut settings.graphics;
-+    if let Some(factor) = choices.render_scale {
-+        graphics.render_mode.upscale_mode.factor = factor;
++    if apply_choices {
++        if let Some(factor) = choices.render_scale {
++            graphics.render_mode.upscale_mode.factor = factor;
++        }
++        if let Some(distance) = choices.view_distance {
++            graphics.terrain_view_distance = distance;
++            graphics.entity_view_distance = distance;
++        }
++        if let Some(fps) = choices.max_fps {
++            graphics.max_fps = Fps::Max(fps);
++        }
++        if let Some(shadows) = choices.shadows {
++            graphics.render_mode.shadow = if shadows {
++                ShadowMode::Cheap
++            } else {
++                ShadowMode::None
++            };
++        }
 +    }
-+    if let Some(distance) = choices.view_distance {
-+        graphics.terrain_view_distance = distance;
-+        graphics.entity_view_distance = distance;
++    if apply_blocks && let Some(style) = blocks.style {
++        let shaders = &mut graphics.render_mode.experimental_shaders;
++        shaders.remove(&ExperimentalShader::Brickloren);
++        shaders.remove(&ExperimentalShader::PixelBlocks);
++        match style {
++            BlockStyle::Original => {},
++            BlockStyle::Brick => {
++                shaders.insert(ExperimentalShader::Brickloren);
++            },
++            BlockStyle::Pixel => {
++                shaders.insert(ExperimentalShader::PixelBlocks);
++            },
++        }
 +    }
-+    if let Some(fps) = choices.max_fps {
-+        graphics.max_fps = Fps::Max(fps);
++    // Only remember the revisions once the settings are safely on disk.
++    if let Err(error) = settings.save_to_file(config_dir) {
++        warn!(?error, "Could not save the launcher graphics");
++        return;
 +    }
-+    if let Some(shadows) = choices.shadows {
-+        graphics.render_mode.shadow = if shadows {
-+            ShadowMode::Cheap
-+        } else {
-+            ShadowMode::None
-+        };
++    if apply_choices
++        && let Err(error) = launcher_config::mark_graphics_applied(launcher_dir, &choices)
++    {
++        warn!(?error, "Could not record the applied launcher graphics");
 +    }
-+    // Only remember the revision once the settings are safely on disk.
-+    match settings.save_to_file(config_dir) {
-+        Ok(()) => {
-+            if let Err(error) = launcher_config::mark_graphics_applied(launcher_dir, &choices) {
-+                warn!(?error, "Could not record the applied launcher graphics");
-+            }
-+        },
-+        Err(error) => warn!(?error, "Could not save the launcher graphics"),
++    if apply_blocks && let Err(error) = launcher_config::mark_blocks_applied(launcher_dir, &blocks)
++    {
++        warn!(?error, "Could not record the applied block style");
 +    }
 +}
 +
@@ -800,10 +828,10 @@ index 95a10aa9..587957ff 100644
  }
 diff --git a/voxygen/src/launcher_config.rs b/voxygen/src/launcher_config.rs
 new file mode 100644
-index 00000000..241a25b8
+index 00000000..0baf744d
 --- /dev/null
 +++ b/voxygen/src/launcher_config.rs
-@@ -0,0 +1,228 @@
+@@ -0,0 +1,301 @@
 +//! Choices made in the Android launcher, read once when the game starts.
 +//!
 +//! The launcher writes `<app files>/launcher/config.txt` as `key=value` lines:
@@ -814,6 +842,8 @@ index 00000000..241a25b8
 +//! button.jump=R,0.14,0.78,1.0,1   (anchor, offset, row, scale, visible)
 +//! perf.revision=3
 +//! perf.render_scale=0.5
++//! blocks.revision=4
++//! blocks.style=pixel           (or original, brick)
 +//! ```
 +//!
 +//! Offsets and rows are fractions of the screen height; the anchor says whether
@@ -828,6 +858,7 @@ index 00000000..241a25b8
 +pub const OVERRIDE_DIR: &str = "override";
 +const CONFIG_FILE: &str = "config.txt";
 +const APPLIED_FILE: &str = "graphics-applied.txt";
++const BLOCKS_APPLIED_FILE: &str = "blocks-applied.txt";
 +
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 +pub enum Anchor {
@@ -864,6 +895,21 @@ index 00000000..241a25b8
 +    pub shadows: Option<bool>,
 +}
 +
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum BlockStyle {
++    Original,
++    Brick,
++    Pixel,
++}
++
++/// How terrain blocks are drawn. Applied once per `revision`, separately from
++/// the other graphics choices.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct Blocks {
++    pub revision: u64,
++    pub style: Option<BlockStyle>,
++}
++
 +#[derive(Clone, Debug, PartialEq)]
 +pub struct LauncherConfig {
 +    pub movement: Movement,
@@ -871,6 +917,7 @@ index 00000000..241a25b8
 +    pub opacity: f32,
 +    pub buttons: HashMap<String, Placed>,
 +    pub graphics: Graphics,
++    pub blocks: Blocks,
 +}
 +
 +impl Default for LauncherConfig {
@@ -880,6 +927,7 @@ index 00000000..241a25b8
 +            opacity: 1.0,
 +            buttons: HashMap::new(),
 +            graphics: Graphics::default(),
++            blocks: Blocks::default(),
 +        }
 +    }
 +}
@@ -941,6 +989,15 @@ index 00000000..241a25b8
 +                    graphics.max_fps = value.parse().ok().map(|v: u32| v.clamp(15, 120));
 +                },
 +                "perf.shadows" => graphics.shadows = Some(value != "0"),
++                "blocks.revision" => config.blocks.revision = value.parse().unwrap_or(0),
++                "blocks.style" => {
++                    config.blocks.style = match value {
++                        "original" => Some(BlockStyle::Original),
++                        "brick" => Some(BlockStyle::Brick),
++                        "pixel" => Some(BlockStyle::Pixel),
++                        _ => None,
++                    };
++                },
 +                _ => {},
 +            }
 +        }
@@ -961,16 +1018,30 @@ index 00000000..241a25b8
 +
 +/// Whether the graphics choices in `dir` still have to be applied.
 +pub fn graphics_pending(dir: &Path, graphics: &Graphics) -> bool {
-+    graphics.revision != 0
-+        && std::fs::read_to_string(dir.join(APPLIED_FILE))
++    pending(&dir.join(APPLIED_FILE), graphics.revision)
++}
++
++/// Whether the block style chosen in `dir` still has to be applied.
++pub fn blocks_pending(dir: &Path, blocks: &Blocks) -> bool {
++    pending(&dir.join(BLOCKS_APPLIED_FILE), blocks.revision)
++}
++
++fn pending(applied: &Path, revision: u64) -> bool {
++    revision != 0
++        && std::fs::read_to_string(applied)
 +            .ok()
 +            .and_then(|text| text.trim().parse::<u64>().ok())
-+            != Some(graphics.revision)
++            != Some(revision)
 +}
 +
 +/// Remembers that this revision of the graphics choices has been applied.
 +pub fn mark_graphics_applied(dir: &Path, graphics: &Graphics) -> std::io::Result<()> {
 +    std::fs::write(dir.join(APPLIED_FILE), graphics.revision.to_string())
++}
++
++/// Remembers that this revision of the block style has been applied.
++pub fn mark_blocks_applied(dir: &Path, blocks: &Blocks) -> std::io::Result<()> {
++    std::fs::write(dir.join(BLOCKS_APPLIED_FILE), blocks.revision.to_string())
 +}
 +
 +#[cfg(test)]
@@ -1015,6 +1086,36 @@ index 00000000..241a25b8
 +        assert_eq!(config.opacity, 1.0);
 +        assert_eq!(config.graphics.max_fps, Some(120));
 +        assert_eq!(LauncherConfig::parse(""), LauncherConfig::default());
++    }
++
++    #[test]
++    fn block_style_is_read_and_applied_separately() {
++        let config = LauncherConfig::parse("blocks.revision=4\nblocks.style=pixel\n");
++        assert_eq!(config.blocks, Blocks {
++            revision: 4,
++            style: Some(BlockStyle::Pixel),
++        });
++        assert_eq!(config.graphics, Graphics::default());
++        assert_eq!(
++            LauncherConfig::parse("blocks.style=brick\n").blocks.style,
++            Some(BlockStyle::Brick)
++        );
++        assert_eq!(
++            LauncherConfig::parse("blocks.style=gold\n").blocks.style,
++            None
++        );
++
++        let dir = std::env::temp_dir().join(format!("launcher-blocks-{}", std::process::id()));
++        std::fs::create_dir_all(&dir).unwrap();
++        assert!(blocks_pending(&dir, &config.blocks));
++        mark_blocks_applied(&dir, &config.blocks).unwrap();
++        assert!(!blocks_pending(&dir, &config.blocks));
++        // The other graphics choices keep their own record.
++        assert!(graphics_pending(&dir, &Graphics {
++            revision: 4,
++            ..Graphics::default()
++        }));
++        std::fs::remove_dir_all(&dir).unwrap();
 +    }
 +
 +    #[test]

@@ -1,0 +1,55 @@
+diff --git a/assets/voxygen/shaders/terrain-frag.glsl b/assets/voxygen/shaders/terrain-frag.glsl
+index 9fe31920..350e1159 100644
+--- a/assets/voxygen/shaders/terrain-frag.glsl
++++ b/assets/voxygen/shaders/terrain-frag.glsl
+@@ -53,6 +53,27 @@ float vmin(vec2 v) {
+     return min(v.x, v.y);
+ }
+ 
++#ifdef EXPERIMENTAL_PIXELBLOCKS
++// Brightness of the "texture pixel" under this fragment. Every block face is cut into
++// 8x8 squares of four shades, and every block gets a slightly different tint. Both fade
++// out once the squares get too small on screen, to avoid shimmering.
++float pixel_block_shade(vec3 chunk_pos, vec3 face_norm) {
++    // Half a block behind the face, so that rounding on the face itself cannot flicker.
++    vec3 inside = chunk_pos - face_norm * 0.5;
++    float texels_per_pixel = length(fwidth(chunk_pos)) * 8.0;
++
++    uvec3 texel = uvec3(ivec3(floor(inside * 8.0)));
++    uvec3 block = uvec3(ivec3(floor(inside)));
++    // Both average 1.0, so the overall brightness of the world stays the same.
++    float shade = 0.82 + 0.12 * floor(min(hash_three(texel) * 4.0, 3.0));
++    float tint = 0.95 + 0.1 * hash_three(block + 17u);
++
++    float texel_fade = clamp((3.0 - texels_per_pixel) / 1.5, 0.0, 1.0);
++    float block_fade = clamp((3.0 - texels_per_pixel / 8.0) / 1.5, 0.0, 1.0);
++    return mix(1.0, shade, texel_fade) * mix(1.0, tint, block_fade);
++}
++#endif
++
+ void main() {
+     // First 3 normals are negative, next 3 are positive
+     const vec3 normals[8] = vec3[](vec3(-1,0,0), vec3(1,0,0), vec3(0,-1,0), vec3(0,1,0), vec3(0,0,-1), vec3(0,0,1), vec3(0,0,0), vec3(0,0,0));
+@@ -298,6 +319,9 @@ void main() {
+     const float NOISE_FACTOR = 0.015;
+     vec3 noise_delta = (sqrt(f_col) * W_INV + noise * NOISE_FACTOR);
+     vec3 col = noise_delta * noise_delta * W_2;
++    #ifdef EXPERIMENTAL_PIXELBLOCKS
++        col *= pixel_block_shade(f_chunk_pos, face_norm);
++    #endif
+     vec3 surf_color = illuminate(max_light, view_dir, col * emitted_light, col * reflected_light);
+     #ifdef EXPERIMENTAL_SNOWGLITTER
+     if (f_kind == BLOCK_SNOW || f_kind == BLOCK_ART_SNOW) {
+diff --git a/voxygen/src/render/mod.rs b/voxygen/src/render/mod.rs
+index 7f31995a..206804a9 100644
+--- a/voxygen/src/render/mod.rs
++++ b/voxygen/src/render/mod.rs
+@@ -609,6 +609,8 @@ pub enum ExperimentalShader {
+     NoHaze,
+     /// Disable cloud rendering entirely.
+     NoClouds,
++    /// Draw a pixel texture on terrain blocks, like in classic block games.
++    PixelBlocks,
+ }
+ 
+ impl ExperimentalShader {

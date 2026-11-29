@@ -23,6 +23,15 @@ tombol-saya.zip
 - Pack bisa dipakai untuk tombol, tekstur UI, model `.vox`, suara, dan terjemahan.
   Pack yang berkasnya rusak bisa membuat game gagal dibuka: nonaktifkan di launcher.
 
+## Blok dunia
+
+Blok Veloren tidak punya gambar tekstur: tiap blok hanya jenis dan warna yang
+dikirim server, jadi resource pack tidak bisa mengganti warnanya. Tampilan
+permukaannya dipilih di launcher, menu **Grafis → Gaya blok** (Asli, Bata, Piksel).
+
+Pack yang berisi `voxygen/shaders/terrain-frag.glsl` mengganti shader itu
+seluruhnya, termasuk gaya Piksel.
+
 ## Gambar tombol
 
 Format PNG persegi, latar transparan, disarankan 256x256. Nama berkas harus persis
