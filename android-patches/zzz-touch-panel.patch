@@ -1,0 +1,566 @@
+diff --git a/android/app/src/main/java/net/veloren/android/LauncherConfig.java b/android/app/src/main/java/net/veloren/android/LauncherConfig.java
+index 6c0888abfeba73df44baeddfeb6767c3dcafa1bd..ed2a3fabe16ce1ec4a0e98a484d2339ab48cd06b 100644
+--- a/android/app/src/main/java/net/veloren/android/LauncherConfig.java
++++ b/android/app/src/main/java/net/veloren/android/LauncherConfig.java
+@@ -182,11 +182,11 @@ final class LauncherConfig {
+         put("move", 'L', 0.22f, 0.74f, 1);
+         put("jump", 'R', 0.15f, 0.78f, 1.2f);
+         put("attack", 'R', 0.15f, 0.55f, 1);
+-        put("interact", 'R', 0.15f, 0.32f, 1);
+-        put("sneak", 'R', 0.37f, 0.84f, 1);
+-        put("alt", 'R', 0.38f, 0.66f, 1);
+-        put("roll", 'R', 0.38f, 0.46f, 1);
+-        put("state", 'R', 0.38f, 0.28f, 1);
++        put("interact", 'R', 0.15f, 0.39f, 1);
++        put("sneak", 'R', 0.36f, 0.80f, 1);
++        put("alt", 'R', 0.36f, 0.59f, 1);
++        put("roll", 'R', 0.36f, 0.395f, 1);
++        put("state", 'R', 0.36f, 0.20f, 1);
+         put("diary", 'C', -0.24f, 0.09f, 1);
+         // Optional buttons are larger; scaled to the size of the other menu buttons.
+         put("type", 'C', -0.12f, 0.09f, 0.65f);
+diff --git a/voxygen/src/hud/mod.rs b/voxygen/src/hud/mod.rs
+index c62dd53896e5b96132fa86cb5d0155e438d8033a..38972675390750dd1dbdb5445fedcb54c228d763 100755
+--- a/voxygen/src/hud/mod.rs
++++ b/voxygen/src/hud/mod.rs
+@@ -1781,17 +1781,25 @@ impl Hud {
+                         climbing: char_state
+                             .is_some_and(|cs| matches!(cs, comp::CharacterState::Climb(_))),
+                         has_invite: client.invite().is_some(),
++                        minimap_shown: global_state.settings.interface.minimap_show,
+                     };
+                     let aspect = (ui_widgets.win_w / ui_widgets.win_h.max(1.0)) as f32;
+                     let launcher = crate::launcher_config::current();
+-                    let shown = touch_buttons::shown_for(
+-                        &ctx,
+-                        self.touch_view,
+-                        aspect,
+-                        launcher,
+-                        |key| i18n.get_msg(key).into_owned(),
+-                    );
++                    let shown =
++                        touch_buttons::shown_for(&ctx, self.touch_view, aspect, launcher, |key| {
++                            i18n.get_msg(key).into_owned()
++                        });
+                     self.touch_regions = touch_buttons::regions(&shown);
++                    // Tapping the minimap opens the map. Added last, so that a
++                    // button placed over it still works.
++                    if ctx.minimap_shown {
++                        let margin = global_state.settings.hud_position.minimap;
++                        self.touch_regions.push(touch_buttons::minimap_region(
++                            Vec2::new(ui_widgets.win_w, ui_widgets.win_h),
++                            Vec2::new(margin.x, margin.y),
++                            global_state.settings.interface.minimap_scale,
++                        ));
++                    }
+                     self.touch_move_zone = touch_buttons::move_zone(&ctx, aspect, launcher);
+                     let opacity = launcher.opacity;
+ 
+@@ -1829,15 +1837,29 @@ impl Hud {
+ 
+                     // Each kind of widget needs ids of its own: backdrops,
+                     // labels, pictures, then the item in a skill button with
+-                    // the two texts of its amount. The last one is the knob.
++                    // the two texts of its amount. The last two are the knob
++                    // and the backdrop of an open panel.
+                     const KINDS: usize = 6;
+                     let count = touch_buttons::COUNT;
+-                    if self.ids.android_touch_controls.len() < count * KINDS + 1 {
++                    if self.ids.android_touch_controls.len() < count * KINDS + 2 {
+                         self.ids
+                             .android_touch_controls
+-                            .resize(count * KINDS + 1, &mut ui_widgets.widget_id_generator());
++                            .resize(count * KINDS + 2, &mut ui_widgets.widget_id_generator());
+                     }
+                     let ids = &self.ids.android_touch_controls;
++                    // Drawn first, so that the buttons lie on top of it.
++                    if let Some(area) = touch_buttons::panel_area(&shown, aspect) {
++                        Rectangle::fill([
++                            ui_widgets.win_h * area.half.x as f64 * 2.0,
++                            ui_widgets.win_h * area.half.y as f64 * 2.0,
++                        ])
++                        .rgba(0.03, 0.04, 0.06, 0.6 * opacity)
++                        .x_y(
++                            (area.center.x as f64 - 0.5) * ui_widgets.win_w,
++                            (0.5 - area.center.y as f64) * ui_widgets.win_h,
++                        )
++                        .set(ids[count * KINDS + 1], ui_widgets);
++                    }
+                     for button in &shown {
+                         let id = |kind: usize| ids[kind * count + button.index];
+                         let stick = self.touch_stick.filter(|_| button.id == "move");
+diff --git a/voxygen/src/hud/touch_buttons.rs b/voxygen/src/hud/touch_buttons.rs
+index ee8cdc248e40ac5cdb48d362711ff33406d40916..7fe9f2d985a8d8e8051b64b61e6596eb883ba919 100644
+--- a/voxygen/src/hud/touch_buttons.rs
++++ b/voxygen/src/hud/touch_buttons.rs
+@@ -103,6 +103,9 @@ pub struct Context {
+     pub climbing: bool,
+     /// A group or trade invitation is waiting for an answer.
+     pub has_invite: bool,
++    /// The minimap is on screen. Tapping it opens the map, so the map needs no
++    /// button of its own then.
++    pub minimap_shown: bool,
+ }
+ 
+ /// Describes one context action before its text is localised.
+@@ -195,7 +198,7 @@ fn state_of(ctx: &Context, input: GameInput) -> (bool, bool) {
+             ctx.controlling && !ctx.dead && ctx.has_stay_follow_target,
+         ),
+         GameInput::ToggleChat => (ctx.chat_visible, true),
+-        GameInput::Map => (false, true),
++        GameInput::Map => (false, !ctx.minimap_shown),
+         GameInput::SwapLoadout => (false, ready),
+         GameInput::ToggleWield => (ctx.wielding, ready),
+         GameInput::Block => (false, still && ctx.wielding),
+@@ -253,7 +256,7 @@ const STICK_X: f32 = 0.16;
+ const STICK_Y: f32 = 0.73;
+ 
+ /// Most columns the context grid uses, on a screen wide enough for them.
+-const PANEL_COLS: usize = 3;
++const PANEL_COLS: usize = 5;
+ /// Fewest columns it falls back to. A single column of expanded-grid buttons
+ /// would not fit vertically either, so below this the buttons shrink instead.
+ const PANEL_COLS_MIN: usize = 2;
+@@ -261,17 +264,17 @@ const PANEL_COLS_MIN: usize = 2;
+ const PANEL_MARGIN: f32 = 0.02;
+ /// Gap the grid keeps between its own buttons, as for the rest of the layout.
+ const BUTTON_GAP: f32 = 0.03;
+-/// Widest the grid is allowed to stretch on a very wide screen.
+-const PANEL_SPACING_MAX: f32 = 0.30;
++/// Diameter of a grid button when there is room for it.
++const D_PANEL: f32 = 0.115;
++/// How far the backdrop of a grid reaches beyond its buttons.
++const PANEL_PADDING: f32 = 0.015;
+ /// Smallest a grid button shrinks to. Only reached in windows narrower than
+ /// anything the Android build can be given.
+ const PANEL_D_MIN: f32 = 0.06;
+-/// First row of the grid, how far down it may reach, and the row pitch it
+-/// prefers when there is room for it.
+-const PANEL_ROW_TOP: f32 = 0.32;
++/// First row of the grid and how far down it may reach.
++const PANEL_ROW_TOP: f32 = 0.30;
+ /// Leave a clear strip above the game's centered bottom hotbar.
+ const PANEL_ROW_BOTTOM: f32 = 0.85;
+-const PANEL_ROW_PITCH: f32 = 0.16;
+ 
+ /// Context actions offered while "More" is closed, and where they sit.
+ const TIER_SLOTS: usize = 3;
+@@ -628,6 +631,18 @@ impl View {
+     }
+ 
+     pub fn toggle_slot_page(&mut self) { self.second_slots = !self.second_slots; }
++
++    /// Closes the open panel after `input` if that opens a window of its own,
++    /// so that the panel is not in the way afterwards.
++    pub fn pressed(&mut self, input: GameInput) {
++        if matches!(
++            input,
++            GameInput::Chat | GameInput::Crafting | GameInput::Social | GameInput::Map
++        ) {
++            self.more = false;
++            self.extra = false;
++        }
++    }
+ }
+ 
+ /// The skill input and symbol that a slot button has on the second page.
+@@ -678,21 +693,22 @@ pub fn shown_for(
+     if view.more || view.extra {
+         // Placed buttons that an open grid would cover step aside until it is
+         // closed again.
+-        let grid: Vec<(Vec2<f32>, f32)> = buttons
++        let mut grid: Vec<(Vec2<f32>, Vec2<f32>)> = buttons
+             .iter()
+             .filter(|button| {
+                 (is_context_slot(button.index) || is_extra_slot(button.index))
+                     && !config.buttons.contains_key(button.id)
+             })
+-            .map(|button| (button.center, button.diameter))
++            .map(|button| (button.center, Vec2::broadcast(button.diameter / 2.0)))
+             .collect();
++        grid.extend(panel_area(&buttons, aspect).map(|area| (area.center, area.half)));
+         buttons.retain(|button| {
+             !config.buttons.contains_key(button.id)
+                 || matches!(button.id, "move" | "menu" | "more" | "extra")
+-                || !grid.iter().any(|&(center, diameter)| {
+-                    let reach = (diameter + button.diameter) / 2.0;
+-                    (center.x - button.center.x).abs() * aspect < reach
+-                        && (center.y - button.center.y).abs() < reach
++                || !grid.iter().any(|&(center, half)| {
++                    let reach = half + button.diameter / 2.0;
++                    (center.x - button.center.x).abs() * aspect < reach.x
++                        && (center.y - button.center.y).abs() < reach.y
+                 })
+         });
+     }
+@@ -712,12 +728,59 @@ pub fn shown_for(
+                 diameter: stick.diameter * DPAD_ARROW,
+                 label: label.to_owned(),
+                 active: false,
++                panel: false,
+             });
+         }
+     }
+     buttons
+ }
+ 
++/// A rectangle on screen: the centre as fractions of the screen and half of
++/// each side as fractions of its height.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Area {
++    pub center: Vec2<f32>,
++    pub half: Vec2<f32>,
++}
++
++/// What the backdrop of the open panel covers, or `None` without a panel.
++pub fn panel_area(shown: &[Shown], aspect: f32) -> Option<Area> {
++    let aspect = aspect.max(0.1);
++    let (low, high) = shown
++        .iter()
++        .filter(|button| button.panel)
++        .map(|button| {
++            let middle = Vec2::new(button.center.x * aspect, button.center.y);
++            let reach = button.diameter / 2.0 + PANEL_PADDING;
++            (middle - reach, middle + reach)
++        })
++        .reduce(|(low, high), (a, b)| (Vec2::partial_min(low, a), Vec2::partial_max(high, b)))?;
++    let middle = (low + high) / 2.0;
++    Some(Area {
++        center: Vec2::new(middle.x / aspect, middle.y),
++        half: (high - low) / 2.0,
++    })
++}
++
++/// Where the minimap's picture is, as a button that opens the map. `window` is
++/// the window size and `margin` the distance of the minimap's frame from the
++/// right and top edges, in interface units; `scale` is the minimap's size
++/// setting. The numbers follow `minimap.rs`: the picture is a square of 170
++/// units below a title row of 18, in a frame 174 wide.
++pub fn minimap_region(window: Vec2<f64>, margin: Vec2<f64>, scale: f64) -> Region {
++    let scale = if scale > 0.0 { scale } else { 1.5 };
++    let width = window.x.max(1.0);
++    let height = window.y.max(1.0);
++    Region {
++        action: Kind::Input(GameInput::Map),
++        center: Vec2::new(
++            ((width - margin.x - 87.0 * scale) / width) as f32,
++            ((margin.y + 103.0 * scale) / height) as f32,
++        ),
++        half_extent: (85.0 * scale / height) as f32,
++    }
++}
++
+ fn is_context_slot(index: usize) -> bool {
+     (1 + FIXED.len()..1 + FIXED.len() + CONTEXT_SLOTS).contains(&index)
+ }
+@@ -833,6 +896,7 @@ fn shown_pinned(
+             "hud-touch-extra"
+         }),
+         active: view.extra,
++        panel: false,
+     });
+     buttons.push(Shown {
+         index: SLOT_PAGE_TOGGLE,
+@@ -843,6 +907,7 @@ fn shown_pinned(
+         diameter: D_SLOT,
+         label: if view.second_slots { "1-5" } else { "6-10" }.to_owned(),
+         active: view.second_slots,
++        panel: false,
+     });
+     let state_button = if !ctx.controlling || ctx.riding {
+         None
+@@ -868,9 +933,11 @@ fn shown_pinned(
+             diameter: D_SMALL,
+             label: localize(key),
+             active: false,
++            panel: false,
+         });
+     }
+     {
++        let mut grid_slot = 0;
+         for (slot, (input, key)) in EXTRA_ACTIONS.into_iter().enumerate() {
+             // A pinned action stays on screen with the grid closed too.
+             if !view.extra && !pinned(short(key)) {
+@@ -883,9 +950,12 @@ fn shown_pinned(
+             if invite_answer && !ctx.has_invite {
+                 continue;
+             }
+-            let Some(placement) = context_slot(slot, true, aspect, EXPANDED_GRID_SLOTS) else {
++            // A pinned action takes no room in the grid.
++            let in_grid = !pinned(short(key));
++            let Some(placement) = context_slot(grid_slot, true, aspect, EXPANDED_GRID_SLOTS) else {
+                 continue;
+             };
++            grid_slot += usize::from(in_grid);
+             buttons.push(Shown {
+                 index: SLOT_EXTRA_FIRST + slot,
+                 id: short(key),
+@@ -895,6 +965,7 @@ fn shown_pinned(
+                 diameter: placement.diameter,
+                 label: localize(key),
+                 active: false,
++                panel: in_grid && view.extra && aspect >= NARROW_GRID_MAX_ASPECT,
+             });
+         }
+     }
+@@ -918,6 +989,8 @@ pub struct Shown {
+     pub label: String,
+     /// Drawn highlighted, e.g. while gliding or while "More" is expanded.
+     pub active: bool,
++    /// Part of an open panel, which gets a backdrop.
++    pub panel: bool,
+ }
+ 
+ /// A square hit region matching the button's drawn square, in the same
+@@ -975,31 +1048,36 @@ fn context_lane(aspect: f32) -> f32 {
+     }
+ }
+ 
+-/// Measures the standard context grid out of the space between the movement
+-/// stick and the anchored context column. The grid takes as many columns as
+-/// fit at the usual size and adds rows instead when the screen is too narrow
+-/// for them, shrinking its buttons only as far as it has to.
++/// Measures the standard context grid: a compact block of buttons in the
++/// middle of the screen, kept between the movement stick and the anchored
++/// context column. The grid takes as many columns as fit and adds rows when
++/// the screen is too narrow for them, shrinking its buttons only as far as it
++/// has to.
+ fn grid(aspect: f32, slots: usize) -> Grid {
+-    let stick = STICK_X * aspect + D_STICK / 2.0;
+-    let cluster = aspect - context_lane(aspect) - D_SMALL / 2.0;
+-    let free = (cluster - stick - 2.0 * PANEL_MARGIN).max(0.0);
+-    let columns = ((free + BUTTON_GAP) / (D_SMALL + BUTTON_GAP))
++    let stick = STICK_X * aspect + D_STICK / 2.0 + PANEL_MARGIN;
++    let cluster = aspect - context_lane(aspect) - D_SMALL / 2.0 - PANEL_MARGIN;
++    let free = (cluster - stick).max(0.0);
++    let columns = ((free + BUTTON_GAP) / (D_PANEL + BUTTON_GAP))
+         .floor()
+         .clamp(PANEL_COLS_MIN as f32, PANEL_COLS as f32) as usize;
+     let rows = slots.div_ceil(columns);
+-    let row_pitch = (PANEL_ROW_BOTTOM - PANEL_ROW_TOP) / (rows - 1).max(1) as f32;
+-    let row_pitch = row_pitch.min(PANEL_ROW_PITCH);
++    let row_room = (PANEL_ROW_BOTTOM - PANEL_ROW_TOP) / (rows - 1).max(1) as f32;
+     // Buttons give up size before they give up the gap, across and down.
+-    let diameter = D_SMALL
++    let diameter = D_PANEL
+         .min((free - (columns - 1) as f32 * BUTTON_GAP) / columns as f32)
+-        .min(row_pitch - BUTTON_GAP)
++        .min(row_room - BUTTON_GAP)
+         .max(PANEL_D_MIN);
+-    let spread = (free - diameter) / (columns - 1) as f32;
++    let pitch = diameter + BUTTON_GAP;
++    let half_width = ((columns - 1) as f32 * pitch + diameter) / 2.0;
++    // In the middle of the screen, as far as the neighbours allow.
++    let center = (aspect / 2.0)
++        .min(cluster - half_width)
++        .max(stick + half_width);
+     Grid {
+-        center: (stick + cluster) / 2.0,
++        center,
+         columns,
+-        pitch: spread.clamp(diameter + BUTTON_GAP, PANEL_SPACING_MAX),
+-        row_pitch,
++        pitch,
++        row_pitch: row_room.min(pitch),
+         diameter,
+     }
+ }
+@@ -1090,6 +1168,7 @@ fn shown_core(
+             diameter: D_STICK,
+             label: localize("hud-touch-move"),
+             active: false,
++            panel: false,
+         });
+     }
+     for (offset, button) in FIXED.iter().enumerate() {
+@@ -1144,12 +1223,15 @@ fn shown_core(
+                 Label::Toggle { closed, open } => localize(if expanded { open } else { closed }),
+             },
+             active: matches!(button.action, Some(Kind::More)) && expanded,
++            panel: false,
+         });
+     }
+     // The most-used actions keep the same three positions whether More is
+     // open or closed. The expanded grid contains only the remaining context
+     // actions; narrow panes use compact vertical lanes instead of moving them.
+     let mut tier_slot = 0;
++    // The expanded grid is filled in order, so that it has no holes.
++    let mut grid_slot = 0;
+     for spec in layout(ctx) {
+         if !spec.enabled {
+             continue;
+@@ -1166,37 +1248,29 @@ fn shown_core(
+                 diameter: D_SMALL,
+                 label: localize(spec.label_key),
+                 active: spec.active,
++                panel: false,
+             });
+             continue;
+         }
+         // These controls live in the expanded grid even when fewer than three
+         // nearby actions are available. In particular, the map must not occupy
+         // the bottom context slot where it could overlap the respawn button.
+-        let placement = if matches!(
++        let grid_only = matches!(
+             spec.kind,
+             Kind::Input(GameInput::ToggleChat | GameInput::Map | GameInput::SwapLoadout)
+-        ) {
+-            if !expanded {
+-                continue;
+-            }
+-            context_slot(spec.slot - TIER_SLOTS, true, aspect, EXPANDED_GRID_SLOTS)
+-        } else if !expanded {
+-            if tier_slot >= TIER_SLOTS {
+-                continue;
+-            }
+-            let slot = tier_slot;
+-            tier_slot += 1;
+-            context_slot(slot, false, aspect, CONTEXT_SLOTS)
+-        } else if tier_slot < TIER_SLOTS {
++        );
++        let in_grid = grid_only || tier_slot >= TIER_SLOTS;
++        if in_grid && !expanded {
++            continue;
++        }
++        let placement = if in_grid {
++            let slot = grid_slot;
++            grid_slot += 1;
++            context_slot(slot, true, aspect, EXPANDED_GRID_SLOTS)
++        } else {
+             let slot = tier_slot;
+             tier_slot += 1;
+             context_slot(slot, false, aspect, CONTEXT_SLOTS)
+-        } else {
+-            // Slots below TIER_SLOTS are always among the first enabled
+-            // actions. Keep the remaining actions at their stable grid slots,
+-            // leaving disabled entries empty instead of shifting their peers.
+-            let slot = spec.slot - TIER_SLOTS;
+-            context_slot(slot, true, aspect, EXPANDED_GRID_SLOTS)
+         };
+         let Some(placement) = placement else {
+             continue;
+@@ -1210,6 +1284,7 @@ fn shown_core(
+             diameter: placement.diameter,
+             label: localize(spec.label_key),
+             active: spec.active,
++            panel: in_grid && aspect >= NARROW_GRID_MAX_ASPECT,
+         });
+     }
+     if ctx.dead {
+@@ -1224,6 +1299,7 @@ fn shown_core(
+             diameter: D_ATTACK,
+             label: localize("hud-touch-respawn"),
+             active: true,
++            panel: false,
+         });
+     }
+     shown
+@@ -1299,6 +1375,7 @@ mod tests {
+             swimming: true,
+             climbing: false,
+             has_invite: true,
++            minimap_shown: false,
+         }
+     }
+ 
+@@ -2050,6 +2127,80 @@ mod tests {
+         assert!(problems.is_empty(), "{problems:#?}");
+     }
+ 
++    #[test]
++    fn the_panel_is_one_block_without_holes() {
++        let mut ctx = full_context();
++        // Missing actions must not leave gaps.
++        ctx.has_lantern = false;
++        ctx.lantern_on = false;
++        ctx.zoom_locked = true;
++        for aspect in [16.0 / 9.0, 2.0, 19.5 / 9.0, 21.0 / 9.0] {
++            for (more, extra) in [(true, false), (false, true)] {
++                let view = View {
++                    more,
++                    extra,
++                    ..View::default()
++                };
++                let buttons = shown_in(&ctx, view, aspect, str::to_owned);
++                let panel: Vec<_> = buttons.iter().filter(|b| b.panel).collect();
++                assert!(panel.len() > 5);
++                let layout = grid(aspect, EXPANDED_GRID_SLOTS);
++                assert!(layout.columns >= 4, "{layout:?}");
++                for (slot, button) in panel.iter().enumerate() {
++                    let place = context_slot(slot, true, aspect, EXPANDED_GRID_SLOTS).unwrap();
++                    let center = center_of(Side::Right, place.lane, place.row, aspect);
++                    assert_eq!(button.center, center, "hole before {}", button.id);
++                }
++                let area = panel_area(&buttons, aspect).unwrap();
++                assert!(area.half.x * 2.0 < 0.75, "{area:?}");
++                // Nothing else is inside the backdrop.
++                for button in buttons.iter().filter(|b| !b.panel) {
++                    let reach = area.half + button.diameter / 2.0;
++                    assert!(
++                        (button.center.x - area.center.x).abs() * aspect >= reach.x
++                            || (button.center.y - area.center.y).abs() >= reach.y,
++                        "{} is under the panel at {aspect:.2}",
++                        button.id
++                    );
++                }
++            }
++            let closed = shown_in(&ctx, View::default(), aspect, str::to_owned);
++            assert_eq!(panel_area(&closed, aspect), None);
++        }
++    }
++
++    #[test]
++    fn the_minimap_replaces_the_map_button() {
++        let ctx = Context {
++            minimap_shown: true,
++            ..full_context()
++        };
++        let open = shown(&ctx, true, 2.0, str::to_owned);
++        assert!(!has_input(&open, GameInput::Map));
++        // Even where the player placed one.
++        let config = custom("button.map=R,0.5,0.2,1,1\n");
++        let placed = shown_for(&ctx, View::default(), 2.0, &config, str::to_owned);
++        assert!(!has_input(&placed, GameInput::Map));
++
++        let region = minimap_region(Vec2::new(2000.0, 1000.0), Vec2::new(10.0, 20.0), 2.0);
++        assert_eq!(region.action, Kind::Input(GameInput::Map));
++        // The picture spans 1646..1986 across and 56..396 down.
++        let inside = |x, y| region.contains(Vec2::new(x, y), 2000.0, 1000.0);
++        assert!(inside(1649.0, 60.0) && inside(1983.0, 392.0));
++        assert!(!inside(1642.0, 200.0) && !inside(1800.0, 52.0));
++        assert!(!inside(1990.0, 200.0) && !inside(1800.0, 400.0));
++    }
++
++    #[test]
++    fn opening_a_window_closes_the_panel() {
++        let mut view = View::default();
++        view.toggle_extra();
++        view.pressed(GameInput::ToggleWalk);
++        assert!(view.extra);
++        view.pressed(GameInput::Crafting);
++        assert!(!view.extra && !view.more);
++    }
++
+     #[test]
+     fn stick_follows_the_finger_up_to_its_reach() {
+         let origin = Vec2::new(200.0, 700.0);
+@@ -2102,6 +2253,7 @@ mod tests {
+             diameter: 0.1,
+             label: String::new(),
+             active: false,
++            panel: false,
+         };
+         let reach = |buttons: &[Shown]| slot_reach(buttons, 2.0, 0.33);
+         assert_eq!(reach(&[]), None);
+diff --git a/voxygen/src/session/mod.rs b/voxygen/src/session/mod.rs
+index 32ac9da18ef048484ba670f753381af387845de9..5250634d6e0676d22c3f461730553bcdb56127d3 100644
+--- a/voxygen/src/session/mod.rs
++++ b/voxygen/src/session/mod.rs
+@@ -312,6 +312,7 @@ impl SessionState {
+                 {
+                     match action {
+                         Kind::Input(button) => {
++                            self.hud.touch_view_mut().pressed(button);
+                             for input in crate::hud::touch_buttons::inputs(button) {
+                                 global_state
+                                     .window
