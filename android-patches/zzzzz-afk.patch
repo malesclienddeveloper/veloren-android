@@ -1,0 +1,1519 @@
+diff --git a/android/app/src/main/java/net/veloren/android/LauncherActivity.java b/android/app/src/main/java/net/veloren/android/LauncherActivity.java
+index b90053418112cdc52f00590a46cd49640b4794c9..fa319b83c6b29002946a5d0ed83654938ba200a9 100644
+--- a/android/app/src/main/java/net/veloren/android/LauncherActivity.java
++++ b/android/app/src/main/java/net/veloren/android/LauncherActivity.java
+@@ -926,6 +926,104 @@ public class LauncherActivity extends Activity {
+         });
+         Widgets.add(shadow, shadowRow);
+         Widgets.addWide(graphicsPage, shadow);
++
++        addAfkCards();
++    }
++
++    private void addAfkCards() {
++        LinearLayout afk = choiceCard("Mode AFK sinematik",
++                "Kalau didiamkan selama waktu ini, HUD disembunyikan dan kamera merekam "
++                        + "karakter dan dunia seperti film. Sentuh layar untuk kembali; kena "
++                        + "damage juga langsung mengembalikan. Selama menyala, layar HP tidak "
++                        + "mati sendiri saat di dalam game.");
++        LinearLayout afkRow = Widgets.row(this);
++        afkDelay(afkRow, "Mati", 0);
++        afkDelay(afkRow, "30 dtk", 30);
++        afkDelay(afkRow, "1 mnt", 60);
++        afkDelay(afkRow, "3 mnt", 180);
++        afkDelay(afkRow, "5 mnt", 300);
++        Widgets.add(afk, afkRow);
++        Widgets.addWide(graphicsPage, afk);
++        if (config.afkDelay == 0) {
++            return;
++        }
++
++        LinearLayout focus = choiceCard("AFK: fokus kamera",
++                "Seberapa sering kamera menyorot karakter atau pemandangan.");
++        LinearLayout focusRow = Widgets.row(this);
++        afkFocus(focusRow, "Karakter", LauncherConfig.AFK_CHARACTER);
++        afkFocus(focusRow, "Seimbang", LauncherConfig.AFK_BALANCED);
++        afkFocus(focusRow, "Pemandangan", LauncherConfig.AFK_SCENERY);
++        Widgets.add(focus, focusRow);
++        Widgets.addWide(graphicsPage, focus);
++
++        LinearLayout shot = choiceCard("AFK: lama tiap shot", "Lalu ganti sudut kamera.");
++        LinearLayout shotRow = Widgets.row(this);
++        for (int seconds : new int[] {8, 12, 18, 25}) {
++            choice(shotRow, seconds + " dtk", config.afkShot == seconds, () -> {
++                config.afkShot = seconds;
++                graphicsChanged(false);
++            });
++        }
++        Widgets.add(shot, shotRow);
++        Widgets.addWide(graphicsPage, shot);
++
++        LinearLayout speed = choiceCard("AFK: kecepatan kamera", "Gerak dan putaran kamera.");
++        LinearLayout speedRow = Widgets.row(this);
++        afkSpeed(speedRow, "Lambat", 0.5f);
++        afkSpeed(speedRow, "Normal", 1);
++        afkSpeed(speedRow, "Cepat", 1.8f);
++        Widgets.add(speed, speedRow);
++        Widgets.addWide(graphicsPage, speed);
++
++        LinearLayout bars = choiceCard("AFK: bar sinematik",
++                "Garis hitam di atas dan bawah layar.");
++        LinearLayout barsRow = Widgets.row(this);
++        choice(barsRow, "Nyala", config.afkLetterbox, () -> {
++            config.afkLetterbox = true;
++            graphicsChanged(false);
++        });
++        choice(barsRow, "Mati", !config.afkLetterbox, () -> {
++            config.afkLetterbox = false;
++            graphicsChanged(false);
++        });
++        Widgets.add(bars, barsRow);
++        Widgets.addWide(graphicsPage, bars);
++
++        LinearLayout names = choiceCard("AFK: nama karakter",
++                "Nama pemain dan warga di sekitar selama AFK.");
++        LinearLayout namesRow = Widgets.row(this);
++        choice(namesRow, "Tampil", config.afkNametags, () -> {
++            config.afkNametags = true;
++            graphicsChanged(false);
++        });
++        choice(namesRow, "Sembunyi", !config.afkNametags, () -> {
++            config.afkNametags = false;
++            graphicsChanged(false);
++        });
++        Widgets.add(names, namesRow);
++        Widgets.addWide(graphicsPage, names);
++    }
++
++    private void afkDelay(LinearLayout row, String label, int seconds) {
++        choice(row, label, config.afkDelay == seconds, () -> {
++            config.afkDelay = seconds;
++            graphicsChanged(false);
++        });
++    }
++
++    private void afkFocus(LinearLayout row, String label, String focus) {
++        choice(row, label, config.afkFocus.equals(focus), () -> {
++            config.afkFocus = focus;
++            graphicsChanged(false);
++        });
++    }
++
++    private void afkSpeed(LinearLayout row, String label, float speed) {
++        choice(row, label, Math.abs(config.afkSpeed - speed) < 0.01f, () -> {
++            config.afkSpeed = speed;
++            graphicsChanged(false);
++        });
+     }
+ 
+     private void setHeatGuard(boolean on) {
+diff --git a/android/app/src/main/java/net/veloren/android/LauncherConfig.java b/android/app/src/main/java/net/veloren/android/LauncherConfig.java
+index ed2a3fabe16ce1ec4a0e98a484d2339ab48cd06b..7c020f43f4617bf45a16df923058aeb6702b002c 100644
+--- a/android/app/src/main/java/net/veloren/android/LauncherConfig.java
++++ b/android/app/src/main/java/net/veloren/android/LauncherConfig.java
+@@ -21,6 +21,9 @@ final class LauncherConfig {
+     static final String LAYOUT_CUSTOM = "kustom";
+     static final String MODE_DEFAULT = "default";
+     static final String MODE_MINECRAFT = "minecraft";
++    static final String AFK_CHARACTER = "character";
++    static final String AFK_BALANCED = "balanced";
++    static final String AFK_SCENERY = "scenery";
+ 
+     /** Where a button is: anchor L, C or R, offset and row in screen heights. */
+     static final class Spot {
+@@ -154,6 +157,16 @@ final class LauncherConfig {
+     /** "default" (Veloren's own look) or "minecraft" (pixel blocks, flat clouds). */
+     String renderMode = MODE_DEFAULT;
+ 
++    /** Seconds without input before the AFK cinematic starts; 0 switches it off. */
++    int afkDelay = 60;
++    /** Seconds per camera shot. */
++    int afkShot = 12;
++    float afkSpeed = 1;
++    /** What the camera mostly films. */
++    String afkFocus = AFK_BALANCED;
++    boolean afkLetterbox = true;
++    boolean afkNametags;
++
+     static final String PLAY_MENU = "menu";
+     static final String PLAY_MULTIPLAYER = "multiplayer";
+     static final String PLAY_SOLO = "solo";
+@@ -243,6 +256,12 @@ final class LauncherConfig {
+             line(text, "perf.shadows", shadows ? "1" : "0");
+         }
+         line(text, "heat.guard", heatGuard ? "1" : "0");
++        line(text, "afk.delay", String.valueOf(afkDelay));
++        line(text, "afk.shot", String.valueOf(afkShot));
++        line(text, "afk.speed", decimal(afkSpeed));
++        line(text, "afk.focus", afkFocus);
++        line(text, "afk.letterbox", afkLetterbox ? "1" : "0");
++        line(text, "afk.nametags", afkNametags ? "1" : "0");
+         if (blocksRevision != 0) {
+             line(text, "blocks.revision", String.valueOf(blocksRevision));
+             line(text, "blocks.style", blockStyle);
+@@ -316,6 +335,26 @@ final class LauncherConfig {
+                     case "heat.guard":
+                         config.heatGuard = !value.equals("0");
+                         break;
++                    case "afk.delay":
++                        config.afkDelay = Math.max(0, Math.min(3600, Integer.parseInt(value)));
++                        break;
++                    case "afk.shot":
++                        config.afkShot = Math.max(4, Math.min(60, Integer.parseInt(value)));
++                        break;
++                    case "afk.speed":
++                        config.afkSpeed = finite(value, 0.25f, 3);
++                        break;
++                    case "afk.focus":
++                        if (value.matches("character|balanced|scenery")) {
++                            config.afkFocus = value;
++                        }
++                        break;
++                    case "afk.letterbox":
++                        config.afkLetterbox = !value.equals("0");
++                        break;
++                    case "afk.nametags":
++                        config.afkNametags = !value.equals("0");
++                        break;
+                     case "blocks.revision":
+                         config.blocksRevision = Long.parseLong(value);
+                         break;
+diff --git a/android/app/src/main/java/net/veloren/android/VelorenGameActivity.java b/android/app/src/main/java/net/veloren/android/VelorenGameActivity.java
+index 9c6c3998974692e523bd44c7894c8c993633e653..226c2c15ae2c645389b861d56018e8c33ffa472e 100644
+--- a/android/app/src/main/java/net/veloren/android/VelorenGameActivity.java
++++ b/android/app/src/main/java/net/veloren/android/VelorenGameActivity.java
+@@ -37,8 +37,9 @@ import java.nio.charset.StandardCharsets;
+  * <p>A NativeActivity gets no text from the soft keyboard, so while the game wants text
+  * (see {@link TextBridge}) a normal Android text field is shown on top of it.
+  *
+- * <p>It also keeps the system bars away, tells the game how hot the phone is, and keeps
+- * the game alive for a while when the player leaves (see {@link GameService}).
++ * <p>It also keeps the system bars away, tells the game how hot the phone is, keeps
++ * the screen on while the AFK cinematic is switched on, and keeps the game alive for a
++ * while when the player leaves (see {@link GameService}).
+  */
+ public class VelorenGameActivity extends NativeActivity {
+     private static final long POLL_MILLIS = 150;
+@@ -83,6 +84,10 @@ public class VelorenGameActivity extends NativeActivity {
+         reportHeat();
+         super.onCreate(savedState);
+         SystemBars.hide(getWindow());
++        if (LauncherConfig.load(launcherDirectory).afkDelay > 0) {
++            // A screen that times out would end the cinematic before it is seen.
++            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
++        }
+         bridge = new TextBridge(launcherDirectory);
+     }
+ 
+diff --git a/voxygen/src/afk.rs b/voxygen/src/afk.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c27bd61213c1ecf8da2ab9de0ef3900b1b715f24
+--- /dev/null
++++ b/voxygen/src/afk.rs
+@@ -0,0 +1,610 @@
++//! The AFK cinematic: after a while without input the HUD goes away and the
++//! camera films the character and the world around it, shot after shot, until
++//! the player does something or gets hurt.
++//!
++//! This is only the director. The session tells it what the player does and
++//! hands the camera it describes to the scene.
++
++use crate::launcher_config::{Afk, AfkFocus};
++use std::f32::consts::PI;
++use vek::{Vec2, Vec3};
++
++/// Seconds a shot fades in from black, and out again.
++const FADE: f32 = 0.7;
++/// Seconds the cinema bars take to slide in.
++const BARS: f32 = 1.0;
++/// The longest step that counts. A game that was away for minutes must not
++/// treat them as time the player sat still.
++const MAX_STEP: f32 = 0.25;
++/// A new shot that keeps less than this part of its distance because of the
++/// terrain is passed over.
++const BLOCKED: f32 = 0.4;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Shot {
++    // Of the character.
++    Orbit,
++    CloseUp,
++    PushIn,
++    PullOut,
++    LowAngle,
++    Profile,
++    Shoulder,
++    Spiral,
++    // Of the world.
++    Crane,
++    Panorama,
++    Skyward,
++    WideOrbit,
++    Flyover,
++    Reveal,
++    Vista,
++}
++
++pub const CHARACTER: [Shot; 8] = [
++    Shot::Orbit,
++    Shot::PushIn,
++    Shot::Profile,
++    Shot::CloseUp,
++    Shot::PullOut,
++    Shot::Shoulder,
++    Shot::LowAngle,
++    Shot::Spiral,
++];
++
++pub const SCENERY: [Shot; 7] = [
++    Shot::Crane,
++    Shot::Vista,
++    Shot::WideOrbit,
++    Shot::Skyward,
++    Shot::Flyover,
++    Shot::Panorama,
++    Shot::Reveal,
++];
++
++/// The `n`th shot of the cycle. The focus decides how many of them are about
++/// the character, and both lists are walked through in order.
++pub fn shot(focus: AfkFocus, n: usize) -> Shot {
++    // `true` stands for a shot of the character.
++    let pattern: &[bool] = match focus {
++        AfkFocus::Character => &[true, true, true, false],
++        AfkFocus::Balanced => &[true, false],
++        AfkFocus::Scenery => &[false, false, false, true],
++    };
++    let (cycle, rest) = (n / pattern.len(), n % pattern.len());
++    let character = pattern[rest];
++    let same = |kinds: &[bool]| kinds.iter().filter(|kind| **kind == character).count();
++    let index = cycle * same(pattern) + same(&pattern[..rest]);
++    if character {
++        CHARACTER[index % CHARACTER.len()]
++    } else {
++        SCENERY[index % SCENERY.len()]
++    }
++}
++
++/// Who is being filmed.
++#[derive(Clone, Copy, Debug)]
++pub struct Subject {
++    /// Where the character's head is.
++    pub head: Vec3<f32>,
++    /// The way the character faces, as a camera yaw (0 is north).
++    pub facing: f32,
++}
++
++/// A camera looking at `focus` from `distance` away.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Pose {
++    pub focus: Vec3<f32>,
++    /// Yaw, pitch (positive looks down) and roll, as the game's camera has them.
++    pub orientation: Vec3<f32>,
++    pub distance: f32,
++}
++
++impl Pose {
++    /// Where the camera itself ends up.
++    pub fn camera(&self) -> Vec3<f32> {
++        self.focus - look(self.orientation.x, self.orientation.y) * self.distance
++    }
++}
++
++/// What the HUD draws over the picture.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Overlay {
++    /// How far the cinema bars have slid in, 0 without bars.
++    pub bars: f32,
++    /// How black the picture is, from 0 to 1.
++    pub fade: f32,
++    pub nametags: bool,
++}
++
++#[derive(Clone, Copy, Debug)]
++pub struct Frame {
++    pub pose: Pose,
++    pub overlay: Overlay,
++}
++
++/// The way a camera with this yaw and pitch looks.
++fn look(yaw: f32, pitch: f32) -> Vec3<f32> {
++    Vec3::new(
++        yaw.sin() * pitch.cos(),
++        yaw.cos() * pitch.cos(),
++        -pitch.sin(),
++    )
++}
++
++/// Where a shot wants the camera, relative to the character's head.
++struct Rig {
++    offset: Vec3<f32>,
++    yaw: f32,
++    pitch: f32,
++    distance: f32,
++}
++
++/// `progress` runs from 0 to 1 over the shot, for movements with an end;
++/// `time` keeps counting, for turning.
++fn rig(shot: Shot, progress: f32, time: f32, facing: f32) -> Rig {
++    let p = progress * progress * (3.0 - 2.0 * progress);
++    let move_between = |from: f32, to: f32| from + (to - from) * p;
++    let forward = Vec2::new(facing.sin(), facing.cos()).with_z(0.0);
++    let right = Vec2::new(facing.cos(), -facing.sin()).with_z(0.0);
++    let up = Vec3::unit_z();
++    // A camera yaw of `facing` looks over the character's back.
++    let (offset, yaw, pitch, distance) = match shot {
++        Shot::Orbit => (up * -0.2, facing + PI * 0.75 + 0.22 * time, 0.18, 6.0),
++        Shot::CloseUp => (
++            up * 0.1,
++            facing + PI - 0.35 + 0.06 * time,
++            0.03,
++            move_between(2.8, 2.3),
++        ),
++        Shot::PushIn => (
++            Vec3::zero(),
++            facing + PI + 0.6,
++            move_between(0.22, 0.1),
++            move_between(12.0, 3.8),
++        ),
++        Shot::PullOut => (
++            Vec3::zero(),
++            facing + 0.05 * time,
++            move_between(0.1, 0.35),
++            move_between(3.0, 14.0),
++        ),
++        Shot::LowAngle => (up * -0.3, facing + PI + 0.9 - 0.08 * time, -0.22, 4.2),
++        Shot::Profile => (
++            forward * move_between(-0.8, 1.2),
++            facing + PI / 2.0,
++            0.06,
++            5.0,
++        ),
++        Shot::Shoulder => (
++            right * 0.8 + forward * move_between(0.8, 2.0),
++            facing,
++            0.1,
++            4.5,
++        ),
++        Shot::Spiral => (
++            Vec3::zero(),
++            facing + 0.25 * time,
++            move_between(1.25, 0.6),
++            move_between(18.0, 9.0),
++        ),
++        Shot::Crane => (
++            up * move_between(0.0, 14.0),
++            facing + 0.04 * time,
++            move_between(0.1, 0.55),
++            move_between(7.0, 24.0),
++        ),
++        Shot::Panorama => (up * 12.0, facing + 0.14 * time, 0.12, 2.0),
++        Shot::Skyward => (
++            up * 3.0,
++            facing + 0.03 * time,
++            move_between(0.15, -0.65),
++            1.5,
++        ),
++        Shot::WideOrbit => (up * 3.0, facing + PI / 2.0 + 0.09 * time, 0.42, 38.0),
++        Shot::Flyover => (
++            forward * move_between(-18.0, 18.0) + up * 14.0,
++            facing,
++            0.38,
++            6.0,
++        ),
++        Shot::Reveal => (
++            up * 2.0,
++            facing + PI + 0.7 + 0.03 * time,
++            0.3,
++            move_between(55.0, 22.0),
++        ),
++        Shot::Vista => (
++            forward * move_between(4.0, 10.0) + up * 2.0,
++            facing - 0.5 + 0.07 * time,
++            0.08,
++            12.0,
++        ),
++    };
++    Rig {
++        offset,
++        yaw,
++        pitch,
++        distance,
++    }
++}
++
++/// How far along the line from the first point to the second the terrain gets
++/// in the way.
++pub type Obstruction<'a> = &'a dyn Fn(Vec3<f32>, Vec3<f32>) -> Option<f32>;
++
++/// The pose for a rig, kept out of the terrain: where the focus can be, and
++/// which part of the wanted distance is free behind it.
++fn fit(rig: &Rig, head: Vec3<f32>, obstruction: Obstruction) -> (Pose, f32) {
++    let mut focus = head + rig.offset;
++    let reach = rig.offset.magnitude();
++    if reach > 0.01
++        && let Some(hit) = obstruction(head, focus)
++        && hit < reach
++    {
++        focus = head + rig.offset / reach * (hit - 0.6).max(0.0);
++    }
++    let pose = Pose {
++        focus,
++        orientation: Vec3::new(rig.yaw.rem_euclid(2.0 * PI), rig.pitch, 0.0),
++        distance: rig.distance,
++    };
++    let free = match obstruction(focus, pose.camera()) {
++        Some(hit) if hit < rig.distance => (hit - 0.5).max(0.3).min(rig.distance) / rig.distance,
++        _ => 1.0,
++    };
++    (pose, free)
++}
++
++struct Session {
++    /// Seconds since the cinematic began.
++    time: f32,
++    shot: Shot,
++    /// Seconds since the shot began.
++    shot_time: f32,
++    /// The character's facing when the shot began, so that turning on the spot
++    /// does not swing the camera around.
++    facing: f32,
++    /// The character's head, evened out.
++    head: Vec3<f32>,
++    /// Part of the shot's distance the terrain currently allows.
++    free: f32,
++}
++
++#[derive(Default)]
++pub struct Director {
++    /// Seconds without anything from the player.
++    idle: f32,
++    /// Counts up for good, so that a new cinematic starts with another shot.
++    next_shot: usize,
++    running: bool,
++    session: Option<Session>,
++    health: Option<f32>,
++}
++
++impl Director {
++    pub fn is_running(&self) -> bool { self.running }
++
++    /// The player did something: the cinematic ends and the wait starts over.
++    pub fn wake(&mut self) {
++        self.idle = 0.0;
++        self.running = false;
++        self.session = None;
++    }
++
++    /// Wakes the player who just lost health.
++    pub fn watch_health(&mut self, health: Option<f32>) {
++        if let (Some(before), Some(now)) = (self.health, health)
++            && now < before - 0.01
++        {
++            self.wake();
++        }
++        self.health = health;
++    }
++
++    /// Counts the time the player sits still and says whether the cinematic
++    /// runs. `possible` is false while there is anything that rules it out.
++    pub fn tick(&mut self, config: &Afk, dt: f32, possible: bool) -> bool {
++        if !possible || config.delay == 0 {
++            self.wake();
++        } else if !self.running {
++            self.idle += dt.clamp(0.0, MAX_STEP);
++            self.running = self.idle >= config.delay as f32;
++        }
++        self.running
++    }
++
++    /// The picture for this tick, while the cinematic runs.
++    pub fn frame(
++        &mut self,
++        config: &Afk,
++        dt: f32,
++        subject: Subject,
++        obstruction: Obstruction,
++    ) -> Option<Frame> {
++        if !self.running {
++            return None;
++        }
++        let dt = dt.clamp(0.0, MAX_STEP);
++        let length = config.shot_seconds.max(2.0 * FADE);
++
++        let ended = self.session.as_mut().map(|session| {
++            session.time += dt;
++            session.shot_time += dt;
++            // A character that was moved far away is not followed there slowly.
++            if session.head.distance_squared(subject.head) > 16.0 * 16.0 {
++                session.head = subject.head;
++            } else {
++                session.head += (subject.head - session.head) * (1.0 - (-12.0 * dt).exp());
++            }
++            session.shot_time >= length
++        });
++        if ended != Some(false) {
++            let (time, head) = self
++                .session
++                .as_ref()
++                .map_or((0.0, subject.head), |session| (session.time, session.head));
++            // Take the next shot that has room; if none has, the last one tried.
++            let mut tries = CHARACTER.len();
++            let (shot, free) = loop {
++                let shot = shot(config.focus, self.next_shot);
++                self.next_shot = self.next_shot.wrapping_add(1);
++                let (_, free) = fit(&rig(shot, 0.0, 0.0, subject.facing), head, obstruction);
++                tries -= 1;
++                if free >= BLOCKED || tries == 0 {
++                    break (shot, free);
++                }
++            };
++            self.session = Some(Session {
++                time,
++                shot,
++                shot_time: 0.0,
++                facing: subject.facing,
++                head,
++                free,
++            });
++        }
++        let session = self.session.as_mut()?;
++
++        let motion = session.shot_time * config.speed;
++        let progress = (motion / length).clamp(0.0, 1.0);
++        let rig = rig(session.shot, progress, motion, session.facing);
++        let (mut pose, free) = fit(&rig, session.head, obstruction);
++        // Closer at once, so the camera never looks from inside a hill; back out
++        // gently, so passing trees do not make it jump.
++        session.free = if free < session.free {
++            free
++        } else {
++            session.free + (free - session.free) * (1.0 - (-1.5 * dt).exp())
++        };
++        pose.distance *= session.free;
++
++        let fade_in = 1.0 - session.shot_time / FADE;
++        let fade_out = 1.0 - (length - session.shot_time) / FADE;
++        Some(Frame {
++            pose,
++            overlay: Overlay {
++                bars: if config.letterbox {
++                    (session.time / BARS).min(1.0)
++                } else {
++                    0.0
++                },
++                fade: fade_in.max(fade_out).clamp(0.0, 1.0),
++                nametags: config.nametags,
++            },
++        })
++    }
++}
++
++/// Height of each cinema bar on a screen of this size: what it takes to make
++/// the picture 2.39:1, and on screens that are already that wide, a slim bar.
++pub fn bar_height(width: f64, height: f64) -> f64 {
++    ((height - width / 2.39) / 2.0).max(height * 0.08)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const OPEN: fn(Vec3<f32>, Vec3<f32>) -> Option<f32> = |_, _| None;
++
++    fn config() -> Afk {
++        Afk {
++            delay: 2,
++            shot_seconds: 4.0,
++            speed: 1.0,
++            focus: AfkFocus::Balanced,
++            letterbox: true,
++            nametags: false,
++        }
++    }
++
++    fn subject() -> Subject {
++        Subject {
++            head: Vec3::new(100.0, 200.0, 30.0),
++            facing: 1.0,
++        }
++    }
++
++    /// Ticks in tenths of a second.
++    fn wait(director: &mut Director, config: &Afk, seconds: f32) -> bool {
++        let mut running = director.is_running();
++        for _ in 0..(seconds * 10.0).round() as usize {
++            running = director.tick(config, 0.1, true);
++        }
++        running
++    }
++
++    #[test]
++    fn starts_after_the_delay_and_ends_on_input() {
++        let (mut director, config) = (Director::default(), config());
++        assert!(!wait(&mut director, &config, 1.8));
++        assert!(wait(&mut director, &config, 0.4));
++        director.wake();
++        assert!(!director.is_running());
++        assert!(director.frame(&config, 0.1, subject(), &OPEN).is_none());
++        // The wait starts over.
++        assert!(!wait(&mut director, &config, 1.8));
++        assert!(wait(&mut director, &config, 0.4));
++    }
++
++    #[test]
++    fn can_be_switched_off_and_ruled_out() {
++        let mut director = Director::default();
++        let off = Afk {
++            delay: 0,
++            ..config()
++        };
++        assert!(!wait(&mut director, &off, 600.0));
++
++        let config = config();
++        assert!(wait(&mut director, &config, 2.2));
++        // A menu opens.
++        assert!(!director.tick(&config, 0.1, false));
++        assert!(!wait(&mut director, &config, 1.8));
++    }
++
++    #[test]
++    fn time_away_from_the_game_does_not_count() {
++        let (mut director, config) = (Director::default(), config());
++        assert!(!director.tick(&config, 600.0, true));
++    }
++
++    #[test]
++    fn losing_health_wakes_and_gaining_it_does_not() {
++        let (mut director, config) = (Director::default(), config());
++        director.watch_health(Some(80.0));
++        assert!(wait(&mut director, &config, 2.2));
++        director.watch_health(Some(90.0));
++        assert!(director.is_running());
++        director.watch_health(Some(75.0));
++        assert!(!director.is_running());
++    }
++
++    #[test]
++    fn the_cycle_holds_fifteen_shots_in_the_chosen_mix() {
++        for (focus, expected) in [
++            (AfkFocus::Character, 30),
++            (AfkFocus::Balanced, 20),
++            (AfkFocus::Scenery, 10),
++        ] {
++            let shots: Vec<_> = (0..40).map(|n| shot(focus, n)).collect();
++            let character = shots.iter().filter(|s| CHARACTER.contains(s)).count();
++            assert_eq!(character, expected, "{focus:?}");
++        }
++        // Over time every one of them comes up, whatever the mix.
++        for focus in [AfkFocus::Character, AfkFocus::Balanced, AfkFocus::Scenery] {
++            let shots: Vec<_> = (0..64).map(|n| shot(focus, n)).collect();
++            for wanted in CHARACTER.iter().chain(&SCENERY) {
++                assert!(shots.contains(wanted), "{focus:?} {wanted:?}");
++            }
++        }
++        // No list repeats before it is through.
++        let first: Vec<_> = (0..8).map(|n| shot(AfkFocus::Balanced, 2 * n)).collect();
++        assert_eq!(first, CHARACTER);
++    }
++
++    #[test]
++    fn shots_follow_one_another_with_a_fade() {
++        let (mut director, config) = (Director::default(), config());
++        wait(&mut director, &config, 2.2);
++        let mut frames = Vec::new();
++        for _ in 0..100 {
++            frames.push(director.frame(&config, 0.1, subject(), &OPEN).unwrap());
++        }
++        assert_eq!(frames[0].overlay.fade, 1.0);
++        assert_eq!(frames[0].overlay.bars, 0.0);
++        assert_eq!(frames[20].overlay.fade, 0.0);
++        assert_eq!(frames[20].overlay.bars, 1.0);
++        // The end of the first shot is dark again, then another view starts.
++        assert!(frames[39].overlay.fade > 0.8);
++        assert!(frames[41].overlay.fade > 0.8);
++        assert!(frames[39].pose.camera().distance(frames[41].pose.camera()) > 1.0);
++        assert!(director.next_shot >= 3);
++    }
++
++    #[test]
++    fn every_shot_stays_close_and_finite() {
++        let subject = subject();
++        for shot in CHARACTER.into_iter().chain(SCENERY) {
++            for step in 0..=20 {
++                let rig = rig(shot, step as f32 / 20.0, step as f32, subject.facing);
++                let (pose, free) = fit(&rig, subject.head, &OPEN);
++                assert_eq!(free, 1.0);
++                assert!(pose.camera().distance(subject.head) < 80.0, "{shot:?}");
++                assert!(pose.orientation.y.abs() < PI / 2.0, "{shot:?}");
++                // Never inside the character's head.
++                assert!(pose.camera().distance(subject.head) > 1.0, "{shot:?}");
++            }
++        }
++    }
++
++    #[test]
++    fn character_shots_look_at_the_character() {
++        let subject = subject();
++        for shot in CHARACTER {
++            let rig = rig(shot, 0.5, 2.0, subject.facing);
++            let (pose, _) = fit(&rig, subject.head, &OPEN);
++            let to_head = (subject.head - pose.camera()).normalized();
++            let ahead = look(pose.orientation.x, pose.orientation.y);
++            assert!(to_head.dot(ahead) > 0.85, "{shot:?}");
++        }
++        // The close-up is from the front.
++        let rig = rig(Shot::CloseUp, 0.0, 0.0, subject.facing);
++        let (pose, _) = fit(&rig, subject.head, &OPEN);
++        let facing = Vec3::new(subject.facing.sin(), subject.facing.cos(), 0.0);
++        assert!((pose.camera() - subject.head).dot(facing) > 1.0);
++    }
++
++    #[test]
++    fn the_camera_stays_out_of_the_ground() {
++        // Everything below this height is solid.
++        let floor = |from: Vec3<f32>, to: Vec3<f32>| {
++            (to.z < 29.0).then(|| from.distance(to) * (from.z - 29.0) / (from.z - to.z))
++        };
++        let (mut director, config) = (Director::default(), config());
++        wait(&mut director, &config, 2.2);
++        for _ in 0..1200 {
++            let frame = director.frame(&config, 0.1, subject(), &floor).unwrap();
++            assert!(frame.pose.camera().z >= 29.0, "{:?}", frame.pose);
++        }
++    }
++
++    #[test]
++    fn shots_without_room_are_passed_over() {
++        // A tight space: nothing is free beyond three blocks.
++        let walls = |from: Vec3<f32>, to: Vec3<f32>| (from.distance(to) > 3.0).then_some(3.0);
++        let (mut director, config) = (Director::default(), config());
++        wait(&mut director, &config, 2.2);
++        for _ in 0..600 {
++            let frame = director.frame(&config, 0.1, subject(), &walls).unwrap();
++            assert!(frame.pose.distance <= 3.0);
++        }
++        let used = director.session.as_ref().unwrap().shot;
++        let (_, free) = fit(&rig(used, 0.0, 0.0, 1.0), subject().head, &walls);
++        assert!(free >= BLOCKED, "{used:?}");
++    }
++
++    #[test]
++    fn follows_a_moving_character() {
++        let (mut director, config) = (Director::default(), config());
++        wait(&mut director, &config, 2.2);
++        let mut subject = subject();
++        director.frame(&config, 0.1, subject, &OPEN);
++        // Gliding north at 25 blocks a second.
++        for _ in 0..30 {
++            subject.head.y += 2.5;
++            director.frame(&config, 0.1, subject, &OPEN);
++        }
++        let head = director.session.as_ref().unwrap().head;
++        assert!(head.distance(subject.head) < 4.0);
++    }
++
++    #[test]
++    fn bars_frame_the_picture() {
++        // A tablet: down to 2.39:1.
++        assert!((bar_height(1600.0, 1200.0) - (1200.0 - 1600.0 / 2.39) / 2.0).abs() < 0.001);
++        // A very wide phone still shows a slim bar.
++        assert!((bar_height(2400.0, 1080.0) - 86.4).abs() < 0.001);
++    }
++}
+diff --git a/voxygen/src/audio/music.rs b/voxygen/src/audio/music.rs
+index 4bed00732d6b769bee151238ca4553f2ee9cdc25..aef07e72c7a68cabf89ba88761495501b2bad726 100644
+--- a/voxygen/src/audio/music.rs
++++ b/voxygen/src/audio/music.rs
+@@ -457,6 +457,14 @@ impl MusicMgr {
+         }
+     }
+ 
++    /// Ends a silence between two tracks, so that the next one starts now.
++    pub fn skip_gap(&mut self) {
++        if self.is_gap {
++            self.gap_length = 0.0;
++            self.gap_time = -1.0;
++        }
++    }
++
+     fn play_random_track(
+         &mut self,
+         audio: &mut AudioFrontend,
+diff --git a/voxygen/src/hud/mod.rs b/voxygen/src/hud/mod.rs
+index 38972675390750dd1dbdb5445fedcb54c228d763..8714ea8fdef48101eeb5dd3aca0cf17020ce1e87 100755
+--- a/voxygen/src/hud/mod.rs
++++ b/voxygen/src/hud/mod.rs
+@@ -375,6 +375,12 @@ widget_ids! {
+         // Android touch controls (the widgets are only allocated on Android)
+         android_touch_controls[],
+ 
++        // AFK cinematic
++        cinematic_names[],
++        cinematic_fade,
++        cinematic_top,
++        cinematic_bottom,
++
+         // Tutorial
+         quest_bg,
+         q_headline_bg,
+@@ -1396,6 +1402,7 @@ pub struct Hud {
+     content_bubbles: Vec<(Vec3<f32>, comp::SpeechBubble)>,
+     pub persisted_state: Rc<RefCell<PersistedHudState>>,
+     pub show: Show,
++    cinematic: Option<crate::afk::Overlay>,
+     to_focus: Option<Option<widget::Id>>,
+     force_ungrab: bool,
+     force_chat_input: Option<String>,
+@@ -1538,6 +1545,7 @@ impl Hud {
+             speech_bubbles: HashMap::new(),
+             content_bubbles: Vec::new(),
+             show: Show::new(),
++            cinematic: None,
+             to_focus: None,
+             force_ungrab: false,
+             force_chat_input: None,
+@@ -5772,7 +5780,7 @@ impl Hud {
+                 });
+ 
+         // Optimization: skip maintaining UI when it's off.
+-        if !self.show.ui {
++        if !self.show.ui && self.cinematic.is_none() {
+             // The touch buttons are not drawn while the UI is hidden, so they must
+             // not stay tappable either.
+             #[cfg(target_os = "android")]
+@@ -5781,18 +5789,27 @@ impl Hud {
+             return std::mem::take(&mut self.events);
+         }
+ 
+-        if let Some(maybe_id) = self.to_focus.take() {
+-            self.ui.focus_widget(maybe_id);
+-        }
+-        let events = self.update_layout(
+-            client,
+-            global_state,
+-            debug_info,
+-            dt,
+-            info,
+-            camera,
+-            interactable_map,
+-        );
++        let events = if let Some(overlay) = self.cinematic {
++            // Nothing of the HUD can be seen, so nothing of it can be tapped.
++            #[cfg(target_os = "android")]
++            self.touch_regions.clear();
++            self.touch_move_zone = None;
++            self.update_cinematic(client, &global_state.i18n.read(), overlay);
++            std::mem::take(&mut self.events)
++        } else {
++            if let Some(maybe_id) = self.to_focus.take() {
++                self.ui.focus_widget(maybe_id);
++            }
++            self.update_layout(
++                client,
++                global_state,
++                debug_info,
++                dt,
++                info,
++                camera,
++                interactable_map,
++            )
++        };
+ 
+         // Text for the chat and other fields comes from an Android text field.
+         #[cfg(target_os = "android")]
+@@ -5821,10 +5838,86 @@ impl Hud {
+     #[inline]
+     pub fn clear_cursor(&mut self) { self.slot_manager.idle(); }
+ 
++    /// While set, the AFK cinematic runs and only its overlay is drawn.
++    pub(crate) fn set_cinematic(&mut self, overlay: Option<crate::afk::Overlay>) {
++        self.cinematic = overlay;
++    }
++
++    /// Whether the keyboard is writing into a text field.
++    pub fn is_typing(&self) -> bool { self.typing() }
++
++    /// Cinema bars, the fade between two shots and, if wanted, the names of
++    /// the characters around.
++    fn update_cinematic(
++        &mut self,
++        client: &Client,
++        i18n: &Localization,
++        overlay: crate::afk::Overlay,
++    ) {
++        let (mut cell, ..) = self.ui.set_widgets();
++        let ui_widgets = &mut cell;
++        let (width, height) = (ui_widgets.win_w, ui_widgets.win_h);
++
++        if overlay.nametags {
++            let ecs = client.state().ecs();
++            let me = client.entity();
++            let entities = ecs.entities();
++            let positions = ecs.read_storage::<vcomp::Interpolated>();
++            let stats = ecs.read_storage::<comp::Stats>();
++            let bodies = ecs.read_storage::<comp::Body>();
++            let scales = ecs.read_storage::<comp::Scale>();
++            let my_pos = positions.get(me).map(|i| i.pos);
++            let named = (&entities, &positions, &stats, &bodies, scales.maybe())
++                .join()
++                .filter(|(entity, pos, _, body, _)| {
++                    *entity != me
++                        && matches!(body, comp::Body::Humanoid(_))
++                        && my_pos.is_some_and(|my| my.distance_squared(pos.pos) < 40.0f32.powi(2))
++                });
++            let mut index = 0;
++            for (_, pos, stats, body, scale) in named {
++                if self.ids.cinematic_names.len() <= index {
++                    self.ids
++                        .cinematic_names
++                        .resize(index + 1, &mut ui_widgets.widget_id_generator());
++                }
++                let above = body.height() * scale.map_or(1.0, |s| s.0) + 0.5;
++                Text::new(&i18n.get_content(&stats.name))
++                    .font_id(self.fonts.cyri.conrod_id)
++                    .font_size(30)
++                    .color(Color::Rgba(1.0, 1.0, 1.0, 1.0))
++                    .x_y(0.0, 0.0)
++                    .position_ingame(pos.pos + Vec3::unit_z() * above)
++                    .set(self.ids.cinematic_names[index], ui_widgets);
++                index += 1;
++            }
++        }
++
++        // Drawn after the names, so that the fade and the bars cover them.
++        if overlay.fade > 0.0 {
++            Rectangle::fill([width, height])
++                .rgba(0.0, 0.0, 0.0, overlay.fade)
++                .x_y(0.0, 0.0)
++                .set(self.ids.cinematic_fade, ui_widgets);
++        }
++        if overlay.bars > 0.0 {
++            let bar = crate::afk::bar_height(width, height) * overlay.bars as f64;
++            for (id, side) in [
++                (self.ids.cinematic_top, 1.0),
++                (self.ids.cinematic_bottom, -1.0),
++            ] {
++                Rectangle::fill([width, bar])
++                    .rgba(0.0, 0.0, 0.0, 1.0)
++                    .x_y(0.0, side * (height - bar) / 2.0)
++                    .set(id, ui_widgets);
++            }
++        }
++    }
++
+     pub fn render<'a>(&'a self, drawer: &mut UiDrawer<'_, 'a>) {
+         span!(_guard, "render", "Hud::render");
+         // Don't show anything if the UI is toggled off.
+-        if self.show.ui {
++        if self.show.ui || self.cinematic.is_some() {
+             self.ui.render(drawer);
+         }
+     }
+diff --git a/voxygen/src/launcher_config.rs b/voxygen/src/launcher_config.rs
+index b593bf1c7960edaf6577b89427b0592d276b93f0..a1f46020c1bbcbee017631e55c292730e3108c75 100644
+--- a/voxygen/src/launcher_config.rs
++++ b/voxygen/src/launcher_config.rs
+@@ -13,6 +13,12 @@
+ //! render.revision=5
+ //! render.mode=minecraft        (or default)
+ //! heat.guard=1                 (0 keeps full speed on a hot phone)
++//! afk.delay=60                 (seconds without input; 0 switches it off)
++//! afk.shot=12                  (seconds per camera shot)
++//! afk.speed=1.0
++//! afk.focus=balanced           (or character, scenery)
++//! afk.letterbox=1
++//! afk.nametags=0
+ //! ```
+ //!
+ //! Offsets and rows are fractions of the screen height; the anchor says whether
+@@ -97,6 +103,41 @@ pub struct Render {
+     pub mode: Option<RenderMode>,
+ }
+ 
++/// What the AFK cinematic mostly films.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub enum AfkFocus {
++    Character,
++    #[default]
++    Balanced,
++    Scenery,
++}
++
++/// The AFK cinematic (see `afk.rs`).
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Afk {
++    /// Seconds without input before it starts; 0 never starts it.
++    pub delay: u32,
++    pub shot_seconds: f32,
++    /// Multiplies how fast the camera moves.
++    pub speed: f32,
++    pub focus: AfkFocus,
++    pub letterbox: bool,
++    pub nametags: bool,
++}
++
++impl Default for Afk {
++    fn default() -> Self {
++        Self {
++            delay: 60,
++            shot_seconds: 12.0,
++            speed: 1.0,
++            focus: AfkFocus::Balanced,
++            letterbox: true,
++            nametags: false,
++        }
++    }
++}
++
+ #[derive(Clone, Debug, PartialEq)]
+ pub struct LauncherConfig {
+     pub movement: Movement,
+@@ -108,6 +149,7 @@ pub struct LauncherConfig {
+     pub render: Render,
+     /// Draw less while the phone is hot.
+     pub heat_guard: bool,
++    pub afk: Afk,
+ }
+ 
+ impl Default for LauncherConfig {
+@@ -120,6 +162,7 @@ impl Default for LauncherConfig {
+             blocks: Blocks::default(),
+             render: Render::default(),
+             heat_guard: true,
++            afk: Afk::default(),
+         }
+     }
+ }
+@@ -182,6 +225,20 @@ impl LauncherConfig {
+                 },
+                 "perf.shadows" => graphics.shadows = Some(value != "0"),
+                 "heat.guard" => config.heat_guard = value != "0",
++                "afk.delay" => {
++                    config.afk.delay = value.parse().map_or(60, |v: u32| v.min(3600));
++                },
++                "afk.shot" => config.afk.shot_seconds = number(value, 4.0, 60.0).unwrap_or(12.0),
++                "afk.speed" => config.afk.speed = number(value, 0.25, 3.0).unwrap_or(1.0),
++                "afk.focus" => {
++                    config.afk.focus = match value {
++                        "character" => AfkFocus::Character,
++                        "scenery" => AfkFocus::Scenery,
++                        _ => AfkFocus::Balanced,
++                    };
++                },
++                "afk.letterbox" => config.afk.letterbox = value != "0",
++                "afk.nametags" => config.afk.nametags = value != "0",
+                 "blocks.revision" => config.blocks.revision = value.parse().unwrap_or(0),
+                 "blocks.style" => {
+                     config.blocks.style = match value {
+@@ -350,6 +407,30 @@ mod tests {
+         assert!(!LauncherConfig::parse("heat.guard=0\n").heat_guard);
+     }
+ 
++    #[test]
++    fn afk_choices_are_read_and_kept_in_range() {
++        assert_eq!(LauncherConfig::parse("").afk, Afk::default());
++        let config = LauncherConfig::parse(
++            "afk.delay=30\nafk.shot=8\nafk.speed=1.8\nafk.focus=scenery\n\
++             afk.letterbox=0\nafk.nametags=1\n",
++        );
++        assert_eq!(config.afk, Afk {
++            delay: 30,
++            shot_seconds: 8.0,
++            speed: 1.8,
++            focus: AfkFocus::Scenery,
++            letterbox: false,
++            nametags: true,
++        });
++        assert_eq!(LauncherConfig::parse("afk.delay=0\n").afk.delay, 0);
++        let damaged =
++            LauncherConfig::parse("afk.delay=-1\nafk.shot=0\nafk.speed=abc\nafk.focus=moon\n");
++        assert_eq!(damaged.afk, Afk {
++            shot_seconds: 4.0,
++            ..Afk::default()
++        });
++    }
++
+     #[test]
+     fn graphics_apply_once_per_revision() {
+         let dir = std::env::temp_dir().join(format!("launcher-config-{}", std::process::id()));
+diff --git a/voxygen/src/lib.rs b/voxygen/src/lib.rs
+index 60d551089eca1dd5c9c76b734bee254cee49925a..a7e1cebc54f10b16e6e6ea01c738f1fbb476928e 100644
+--- a/voxygen/src/lib.rs
++++ b/voxygen/src/lib.rs
+@@ -11,6 +11,7 @@
+ 
+ #[macro_use]
+ pub mod ui;
++pub(crate) mod afk;
+ #[cfg(target_os = "android")] mod android_log;
+ pub mod app;
+ pub mod audio;
+diff --git a/voxygen/src/scene/camera.rs b/voxygen/src/scene/camera.rs
+index 9cd01f33ff3417265b7d7d6b795f830fdc129f05..99663ae8e6b115b4da4684caa54bc13afde33504 100644
+--- a/voxygen/src/scene/camera.rs
++++ b/voxygen/src/scene/camera.rs
+@@ -57,6 +57,17 @@ pub struct Camera {
+     frustum: Frustum<f32>,
+ }
+ 
++/// The player's own view of the world, kept while a cinematic borrows the
++/// camera.
++#[derive(Clone, Copy)]
++pub struct PlayerView {
++    mode: CameraMode,
++    tgt_ori: Vec3<f32>,
++    ori: Vec3<f32>,
++    tgt_dist: f32,
++    dist: f32,
++}
++
+ fn clamp_and_modulate(ori: Vec3<f32>) -> Vec3<f32> {
+     Vec3 {
+         // Wrap camera yaw
+@@ -676,6 +687,38 @@ impl Camera {
+         self.focus = focus;
+     }
+ 
++    pub fn player_view(&self) -> PlayerView {
++        PlayerView {
++            mode: self.mode,
++            tgt_ori: self.tgt_ori,
++            ori: self.ori,
++            tgt_dist: self.tgt_dist,
++            dist: self.dist,
++        }
++    }
++
++    /// Gives the player the camera back, as it was.
++    pub fn restore_player_view(&mut self, view: PlayerView) {
++        self.mode = view.mode;
++        self.tgt_ori = view.tgt_ori;
++        self.ori = view.ori;
++        self.tgt_dist = view.tgt_dist;
++        self.dist = view.dist;
++        // The focus snaps back to the player, and the next update must not
++        // count the whole cinematic as one step.
++        self.reset_focus();
++        self.last_time = None;
++    }
++
++    /// Places the camera for a cinematic, without any easing.
++    pub fn place(&mut self, focus: Vec3<f32>, ori: Vec3<f32>, dist: f32) {
++        self.mode = CameraMode::ThirdPerson;
++        self.force_focus_pos(focus);
++        self.set_orientation_instant(ori);
++        self.tgt_dist = dist.max(MIN_ZOOM);
++        self.dist = self.tgt_dist;
++    }
++
+     /// Set the focus position of the camera, without lerping.
+     pub fn force_xy_focus_pos(&mut self, focus: Vec3<f32>) {
+         self.tgt_focus = Some(focus);
+diff --git a/voxygen/src/scene/mod.rs b/voxygen/src/scene/mod.rs
+index 31c0af3798d3c7d2580eb0b9f44d556a39b54eb0..6557c50b02ddd1ad7e586f264f6e52fb75191a5a 100644
+--- a/voxygen/src/scene/mod.rs
++++ b/voxygen/src/scene/mod.rs
+@@ -125,6 +125,8 @@ pub struct Scene {
+     tether_mgr: TetherMgr,
+     pub sfx_mgr: SfxMgr,
+     pub music_mgr: MusicMgr,
++    /// The camera of the AFK cinematic, and the view to give back after it.
++    cinematic: Option<(crate::afk::Pose, camera::PlayerView)>,
+     ambience_mgr: AmbienceMgr,
+ 
+     integrated_rain_vel: f32,
+@@ -370,6 +372,7 @@ impl Scene {
+             tether_mgr: TetherMgr::new(renderer),
+             sfx_mgr: SfxMgr::default(),
+             music_mgr: MusicMgr::new(&calendar),
++            cinematic: None,
+             ambience_mgr: AmbienceMgr::new(ambience::load_ambience_items()),
+             integrated_rain_vel: 0.0,
+             wind_vel: Vec2::zero(),
+@@ -406,6 +409,24 @@ impl Scene {
+ 
+     pub fn music_mgr(&self) -> &MusicMgr { &self.music_mgr }
+ 
++    /// Films the world from `pose` instead of the player's view; `None` gives
++    /// the view back.
++    pub(crate) fn set_cinematic(&mut self, pose: Option<crate::afk::Pose>) {
++        match pose {
++            Some(pose) => {
++                let view = self
++                    .cinematic
++                    .map_or_else(|| self.camera.player_view(), |(_, view)| view);
++                self.cinematic = Some((pose, view));
++            },
++            None => {
++                if let Some((_, view)) = self.cinematic.take() {
++                    self.camera.restore_player_view(view);
++                }
++            },
++        }
++    }
++
+     /// Get a mutable reference to the scene's camera.
+     pub fn camera_mut(&mut self) -> &mut Camera { &mut self.camera }
+ 
+@@ -755,8 +776,13 @@ impl Scene {
+         };
+ 
+         // Tick camera for interpolation.
+-        self.camera
+-            .update(scene_data.state.get_time(), dt, scene_data.mouse_smoothing);
++        if let Some((pose, _)) = self.cinematic {
++            self.camera
++                .place(pose.focus, pose.orientation, pose.distance);
++        } else {
++            self.camera
++                .update(scene_data.state.get_time(), dt, scene_data.mouse_smoothing);
++        }
+ 
+         // Compute camera matrices.
+         self.camera.compute_dependents(&scene_data.state.terrain());
+diff --git a/voxygen/src/session/mod.rs b/voxygen/src/session/mod.rs
+index 5250634d6e0676d22c3f461730553bcdb56127d3..b1429d80f3431c88034c7af157c3b022a8f9e063 100644
+--- a/voxygen/src/session/mod.rs
++++ b/voxygen/src/session/mod.rs
+@@ -37,9 +37,10 @@ use common_base::{prof_span, span};
+ use common_net::{msg::server::InviteAnswer, sync::WorldSyncExt};
+ 
+ use crate::{
+-    Direction, GlobalState, PlayState, PlayStateResult,
++    Direction, GlobalState, PlayState, PlayStateResult, afk,
+     audio::sfx::SfxEvent,
+     cmd::run_command,
++    ecs::comp::Interpolated,
+     error::Error,
+     game_input::GameInput,
+     hud::{
+@@ -47,6 +48,7 @@ use crate::{
+         LootMessage, PersistedHudState, PromptDialogSettings,
+     },
+     key_state::KeyState,
++    launcher_config,
+     menu::{char_selection::CharSelectionState, main::get_client_msg_error},
+     render::{Drawer, GlobalsBindGroup},
+     scene::{CameraMode, DebugShapeId, Scene, SceneData, camera},
+@@ -144,6 +146,8 @@ pub struct SessionState {
+     key_state: KeyState,
+     inputs: comp::ControllerInputs,
+     inputs_state: HashSet<GameInput>,
++    /// The AFK cinematic.
++    afk: afk::Director,
+     #[cfg(target_os = "android")]
+     android_touches: HashMap<u64, AndroidTouchControl>,
+     selected_block: Block,
+@@ -220,6 +224,7 @@ impl SessionState {
+             key_state: KeyState::default(),
+             inputs: comp::ControllerInputs::default(),
+             inputs_state: HashSet::new(),
++            afk: afk::Director::default(),
+             #[cfg(target_os = "android")]
+             android_touches: HashMap::new(),
+             hud,
+@@ -475,6 +480,92 @@ impl SessionState {
+                 .is_some_and(|p| p.controlling_char())
+     }
+ 
++    /// Whether the AFK cinematic may run: the player is in the world, alive
++    /// and holding nothing, with no menu open.
++    fn afk_possible(&self, global_state: &GlobalState) -> bool {
++        #[cfg(target_os = "android")]
++        let touching = !self.android_touches.is_empty();
++        #[cfg(not(target_os = "android"))]
++        let touching = false;
++
++        // Walking on by itself (auto walk) is not the player doing anything.
++        let keys = &self.key_state;
++        let moving = keys.right
++            || keys.left
++            || keys.up
++            || keys.down
++            || keys.swim_up
++            || keys.swim_down
++            || keys.analog_matrix != Vec2::zero();
++
++        !touching
++            && !moving
++            && self.scene.camera().get_mode() != CameraMode::Freefly
++            && global_state.window.is_cursor_grabbed()
++            && !self.hud.is_typing()
++            && !global_state.paused()
++            && self.controlling_char()
++            && !self.client.borrow().is_dead()
++    }
++
++    /// Moves the cinematic's camera on, if it is running.
++    fn maintain_afk(&mut self, global_state: &GlobalState, dt: f32) {
++        let config = &launcher_config::current().afk;
++        let frame = if self.afk.is_running() {
++            let client = self.client.borrow();
++            let ecs = client.state().ecs();
++            let entity = client.entity();
++            let position = ecs
++                .read_storage::<Interpolated>()
++                .get(entity)
++                .map(|i| i.pos)
++                .or_else(|| ecs.read_storage::<Pos>().get(entity).map(|p| p.0));
++            let height = ecs
++                .read_storage::<comp::Body>()
++                .get(entity)
++                .map_or(2.0, |body| {
++                    body.height()
++                        * ecs
++                            .read_storage::<comp::Scale>()
++                            .get(entity)
++                            .map_or(1.0, |scale| scale.0)
++                });
++            let facing = ecs
++                .read_storage::<comp::Ori>()
++                .get(entity)
++                .map_or(0.0, |ori| {
++                    let direction = ori.look_vec();
++                    direction.x.atan2(direction.y)
++                });
++            let terrain = client.state().terrain();
++            let obstruction = |from: Vec3<f32>, to: Vec3<f32>| {
++                let (distance, hit) = terrain
++                    .ray(from, to)
++                    .ignore_error()
++                    .max_iter(200)
++                    .until(|block: &Block| block.is_opaque())
++                    .cast();
++                matches!(hit, Ok(Some(_))).then_some(distance)
++            };
++            position.and_then(|position| {
++                let subject = afk::Subject {
++                    head: position + Vec3::unit_z() * height * 0.85,
++                    facing,
++                };
++                self.afk.frame(config, dt, subject, &obstruction)
++            })
++        } else {
++            None
++        };
++
++        self.scene.set_cinematic(frame.map(|frame| frame.pose));
++        self.hud.set_cinematic(frame.map(|frame| frame.overlay));
++        // With music switched on, the cinematic is not left in silence.
++        if frame.is_some() && !global_state.paused() {
++            self.scene.music_mgr.skip_gap();
++        }
++    }
++
+     /// Tick the session (and the client attached to it).
+     fn tick(
+         &mut self,
+@@ -779,6 +870,36 @@ impl SessionState {
+     }
+ }
+ 
++/// Whether the player did this, which ends the AFK cinematic.
++fn is_player_input(event: &Event) -> bool {
++    use conrod_core::event::Input;
++    use winit::event::TouchPhase;
++
++    match event {
++        Event::InputUpdate(_, pressed) | Event::MenuInput(_, pressed) => *pressed,
++        Event::AnalogGameInput(
++            AnalogGameInput::MovementX(value)
++            | AnalogGameInput::MovementY(value)
++            | AnalogGameInput::CameraX(value)
++            | AnalogGameInput::CameraY(value),
++        ) => value.abs() > 0.2,
++        Event::MouseButton(..)
++        | Event::Zoom(_)
++        | Event::CursorPan(_)
++        | Event::CursorMove(_)
++        // Leaving the game or coming back to it.
++        | Event::Focused(_) => true,
++        Event::Touch { phase, .. } => {
++            matches!(phase, TouchPhase::Started | TouchPhase::Moved)
++        },
++        Event::Ui(event) => matches!(
++            event.0,
++            Input::Press(_) | Input::Motion(_) | Input::Touch(_) | Input::Text(_)
++        ),
++        _ => false,
++    }
++}
++
+ impl PlayState for SessionState {
+     fn enter(&mut self, global_state: &mut GlobalState, _: Direction) {
+         // Trap the cursor.
+@@ -841,6 +962,15 @@ impl PlayState for SessionState {
+ 
+             let dt = global_state.clock.real_dt().as_secs_f32();
+ 
++            // Getting hurt ends the AFK cinematic at once.
++            self.afk.watch_health(
++                client
++                    .state()
++                    .read_storage::<comp::Health>()
++                    .get(player_entity)
++                    .map(|health| health.current()),
++            );
++
+             #[cfg(feature = "discord")]
+             if global_state.discord.is_active()
+                 && let Some(chunk) = client.current_chunk()
+@@ -996,8 +1126,24 @@ impl PlayState for SessionState {
+ 
+             let controlling_char = self.controlling_char();
+ 
++            let cinematic = self.afk.is_running();
++            if cinematic {
++                // Nothing is aimed at from the cinematic's camera.
++                self.scene.set_select_pos(None);
++                self.inputs.break_block_pos = None;
++                self.interactables = Default::default();
++            }
++
+             // Handle window events.
+             for event in events {
++                if is_player_input(&event) {
++                    self.afk.wake();
++                    // What ends the cinematic does nothing else.
++                    if cinematic {
++                        continue;
++                    }
++                }
++
+                 // Pass all events to the ui first.
+                 let handled_by_hud = {
+                     let client = self.client.borrow();
+@@ -1652,6 +1798,13 @@ impl PlayState for SessionState {
+ 
+             let (viewpoint_entity, mutable_viewpoint) = self.viewpoint_entity();
+ 
++            let possible = self.afk_possible(global_state);
++            let cinematic = self.afk.tick(&launcher_config::current().afk, dt, possible);
++            if !cinematic {
++                // Before anything below reads which way the camera looks.
++                self.scene.set_cinematic(None);
++            }
++
+             // Get the current state of movement related inputs
+             let input_vec = self.key_state.dir_vec();
+             if input_vec.magnitude_squared() > 0.5f32.powi(2) {
+@@ -1668,7 +1821,8 @@ impl PlayState for SessionState {
+                 }
+             }
+ 
+-            if mutable_viewpoint {
++            // The character does not turn with the cinematic's camera.
++            if mutable_viewpoint && !cinematic {
+                 // If auto-gliding, point camera into the wind
+                 if let Some(dir) = self
+                     .auto_walk
+@@ -1977,6 +2131,8 @@ impl PlayState for SessionState {
+                     && glow < TOUCH_LANTERN_DARKNESS_THRESHOLD
+             };
+ 
++            self.maintain_afk(global_state, dt);
++
+             let inverted_interactable_map = self.interactables.inverted_map();
+ 
+             // Extract HUD events ensuring the client borrow gets dropped.
