@@ -1,0 +1,339 @@
+diff --git a/android/app/src/main/java/net/veloren/android/LauncherActivity.java b/android/app/src/main/java/net/veloren/android/LauncherActivity.java
+index c23bdcee4..b90053418 100644
+--- a/android/app/src/main/java/net/veloren/android/LauncherActivity.java
++++ b/android/app/src/main/java/net/veloren/android/LauncherActivity.java
+@@ -833,6 +833,16 @@ public class LauncherActivity extends Activity {
+ 
+     private void refreshGraphics() {
+         graphicsPage.removeAllViews();
++        LinearLayout mode = choiceCard("Mode render",
++                "Default: tampilan asli Veloren. Minecraft: blok piksel, awan datar, dan "
++                        + "chunk baru dimuat sedikit demi sedikit agar tidak patah. "
++                        + "Diterapkan saat game dibuka.");
++        LinearLayout modeRow = Widgets.row(this);
++        renderMode(modeRow, "Default", LauncherConfig.MODE_DEFAULT);
++        renderMode(modeRow, "Minecraft", LauncherConfig.MODE_MINECRAFT);
++        Widgets.add(mode, modeRow);
++        Widgets.addWide(graphicsPage, mode);
++
+         LinearLayout heat = choiceCard("Mode hemat panas",
+                 "Saat HP panas, game menurunkan FPS lalu resolusi, dan menaikkannya lagi "
+                         + "setelah dingin.");
+@@ -924,6 +934,23 @@ public class LauncherActivity extends Activity {
+         refreshGraphics();
+     }
+ 
++    private void renderMode(LinearLayout row, String label, String mode) {
++        choice(row, label, config.renderMode.equals(mode), () -> {
++            if (config.renderMode.equals(mode)) {
++                return;
++            }
++            config.renderMode = mode;
++            // A new revision makes the game apply the mode once more.
++            config.renderRevision = System.currentTimeMillis();
++            // The mode brings its own block style; keep that choice in step so the
++            // block style card shows what the game will draw.
++            config.blockStyle = mode.equals(LauncherConfig.MODE_MINECRAFT) ? "pixel" : "original";
++            config.blocksRevision = config.renderRevision;
++            saveConfig();
++            refreshGraphics();
++        });
++    }
++
+     private void blockStyle(LinearLayout row, String label, String style) {
+         choice(row, label, config.blockStyle.equals(style), () -> {
+             config.blockStyle = style;
+diff --git a/android/app/src/main/java/net/veloren/android/LauncherConfig.java b/android/app/src/main/java/net/veloren/android/LauncherConfig.java
+index ad94c6934..6c0888abf 100644
+--- a/android/app/src/main/java/net/veloren/android/LauncherConfig.java
++++ b/android/app/src/main/java/net/veloren/android/LauncherConfig.java
+@@ -19,6 +19,8 @@ final class LauncherConfig {
+     static final String LAYOUT_MINECRAFT = "minecraft";
+     static final String LAYOUT_ORIGINAL = "asli";
+     static final String LAYOUT_CUSTOM = "kustom";
++    static final String MODE_DEFAULT = "default";
++    static final String MODE_MINECRAFT = "minecraft";
+ 
+     /** Where a button is: anchor L, C or R, offset and row in screen heights. */
+     static final class Spot {
+@@ -147,6 +149,11 @@ final class LauncherConfig {
+     /** "original", "brick" or "pixel". */
+     String blockStyle = "original";
+ 
++    /** 0 leaves the render mode as the game has it. */
++    long renderRevision;
++    /** "default" (Veloren's own look) or "minecraft" (pixel blocks, flat clouds). */
++    String renderMode = MODE_DEFAULT;
++
+     static final String PLAY_MENU = "menu";
+     static final String PLAY_MULTIPLAYER = "multiplayer";
+     static final String PLAY_SOLO = "solo";
+@@ -240,6 +247,10 @@ final class LauncherConfig {
+             line(text, "blocks.revision", String.valueOf(blocksRevision));
+             line(text, "blocks.style", blockStyle);
+         }
++        if (renderRevision != 0) {
++            line(text, "render.revision", String.valueOf(renderRevision));
++            line(text, "render.mode", renderMode);
++        }
+         return text.toString();
+     }
+ 
+@@ -313,6 +324,14 @@ final class LauncherConfig {
+                             config.blockStyle = value;
+                         }
+                         break;
++                    case "render.revision":
++                        config.renderRevision = Long.parseLong(value);
++                        break;
++                    case "render.mode":
++                        if (value.equals(MODE_DEFAULT) || value.equals(MODE_MINECRAFT)) {
++                            config.renderMode = value;
++                        }
++                        break;
+                     default:
+                         break;
+                 }
+diff --git a/voxygen/src/app.rs b/voxygen/src/app.rs
+index fe32bb460..028418a1e 100644
+--- a/voxygen/src/app.rs
++++ b/voxygen/src/app.rs
+@@ -290,8 +290,8 @@ fn apply_launcher_graphics(
+     settings: &mut Settings,
+ ) {
+     use crate::{
+-        launcher_config::{self, BlockStyle},
+-        render::{ExperimentalShader, ShadowMode},
++        launcher_config::{self, BlockStyle, RenderMode},
++        render::{CloudMode, ExperimentalShader, ShadowMode},
+         settings::Fps,
+     };
+ 
+@@ -299,7 +299,9 @@ fn apply_launcher_graphics(
+     let blocks = launcher_config::current().blocks;
+     let apply_choices = launcher_config::graphics_pending(launcher_dir, &choices);
+     let apply_blocks = launcher_config::blocks_pending(launcher_dir, &blocks);
+-    if !apply_choices && !apply_blocks {
++    let render = launcher_config::current().render;
++    let apply_render = launcher_config::render_pending(launcher_dir, &render);
++    if !apply_choices && !apply_blocks && !apply_render {
+         return;
+     }
+     let graphics = &mut settings.graphics;
+@@ -322,6 +324,27 @@ fn apply_launcher_graphics(
+             };
+         }
+     }
++    // The render mode goes first: a block style chosen on its own wins over it.
++    if apply_render && let Some(mode) = render.mode {
++        let render_mode = &mut graphics.render_mode;
++        match mode {
++            RenderMode::Default => {
++                render_mode
++                    .experimental_shaders
++                    .remove(&ExperimentalShader::PixelBlocks);
++                render_mode.cloud = CloudMode::default();
++            },
++            RenderMode::Minecraft => {
++                render_mode
++                    .experimental_shaders
++                    .remove(&ExperimentalShader::Brickloren);
++                render_mode
++                    .experimental_shaders
++                    .insert(ExperimentalShader::PixelBlocks);
++                render_mode.cloud = CloudMode::Flat;
++            },
++        }
++    }
+     if apply_blocks && let Some(style) = blocks.style {
+         let shaders = &mut graphics.render_mode.experimental_shaders;
+         shaders.remove(&ExperimentalShader::Brickloren);
+@@ -350,6 +373,10 @@ fn apply_launcher_graphics(
+     {
+         warn!(?error, "Could not record the applied block style");
+     }
++    if apply_render && let Err(error) = launcher_config::mark_render_applied(launcher_dir, &render)
++    {
++        warn!(?error, "Could not record the applied render mode");
++    }
+ }
+ 
+ #[cfg(target_os = "android")]
+diff --git a/voxygen/src/launcher_config.rs b/voxygen/src/launcher_config.rs
+index 495c4b8ed..b593bf1c7 100644
+--- a/voxygen/src/launcher_config.rs
++++ b/voxygen/src/launcher_config.rs
+@@ -10,6 +10,8 @@
+ //! perf.render_scale=0.5
+ //! blocks.revision=4
+ //! blocks.style=pixel           (or original, brick)
++//! render.revision=5
++//! render.mode=minecraft        (or default)
+ //! heat.guard=1                 (0 keeps full speed on a hot phone)
+ //! ```
+ //!
+@@ -26,6 +28,7 @@ pub const OVERRIDE_DIR: &str = "override";
+ const CONFIG_FILE: &str = "config.txt";
+ const APPLIED_FILE: &str = "graphics-applied.txt";
+ const BLOCKS_APPLIED_FILE: &str = "blocks-applied.txt";
++const RENDER_APPLIED_FILE: &str = "render-applied.txt";
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Anchor {
+@@ -77,6 +80,23 @@ pub struct Blocks {
+     pub style: Option<BlockStyle>,
+ }
+ 
++/// The two ways the world can look and load. `Default` is Veloren's own;
++/// `Minecraft` draws the pixel block style and flat clouds, like a block game,
++/// and uploads new chunks a few per frame instead of in bursts.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum RenderMode {
++    Default,
++    Minecraft,
++}
++
++/// The render mode chosen in the launcher. Applied once per `revision`, so that
++/// changes made in the in-game settings afterwards are kept.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct Render {
++    pub revision: u64,
++    pub mode: Option<RenderMode>,
++}
++
+ #[derive(Clone, Debug, PartialEq)]
+ pub struct LauncherConfig {
+     pub movement: Movement,
+@@ -85,6 +105,7 @@ pub struct LauncherConfig {
+     pub buttons: HashMap<String, Placed>,
+     pub graphics: Graphics,
+     pub blocks: Blocks,
++    pub render: Render,
+     /// Draw less while the phone is hot.
+     pub heat_guard: bool,
+ }
+@@ -97,6 +118,7 @@ impl Default for LauncherConfig {
+             buttons: HashMap::new(),
+             graphics: Graphics::default(),
+             blocks: Blocks::default(),
++            render: Render::default(),
+             heat_guard: true,
+         }
+     }
+@@ -169,6 +191,14 @@ impl LauncherConfig {
+                         _ => None,
+                     };
+                 },
++                "render.revision" => config.render.revision = value.parse().unwrap_or(0),
++                "render.mode" => {
++                    config.render.mode = match value {
++                        "default" => Some(RenderMode::Default),
++                        "minecraft" => Some(RenderMode::Minecraft),
++                        _ => None,
++                    };
++                },
+                 _ => {},
+             }
+         }
+@@ -197,6 +227,11 @@ pub fn blocks_pending(dir: &Path, blocks: &Blocks) -> bool {
+     pending(&dir.join(BLOCKS_APPLIED_FILE), blocks.revision)
+ }
+ 
++/// Whether the render mode chosen in `dir` still has to be applied.
++pub fn render_pending(dir: &Path, render: &Render) -> bool {
++    pending(&dir.join(RENDER_APPLIED_FILE), render.revision)
++}
++
+ fn pending(applied: &Path, revision: u64) -> bool {
+     revision != 0
+         && std::fs::read_to_string(applied)
+@@ -215,6 +250,25 @@ pub fn mark_blocks_applied(dir: &Path, blocks: &Blocks) -> std::io::Result<()> {
+     std::fs::write(dir.join(BLOCKS_APPLIED_FILE), blocks.revision.to_string())
+ }
+ 
++/// Finished chunk meshes uploaded to the GPU per frame in the Minecraft render
++/// mode. Uploading one means creating its buffers and filling two atlas
++/// textures, so a slow frame must not also take a whole second's worth of them.
++const MINECRAFT_UPLOADS_PER_FRAME: usize = 3;
++
++/// How many of the `wanted` finished chunk meshes to upload this frame. The
++/// rest stay queued for the next frames, nearest first.
++pub fn chunk_uploads(mode: Option<RenderMode>, wanted: usize) -> usize {
++    match mode {
++        Some(RenderMode::Minecraft) => wanted.min(MINECRAFT_UPLOADS_PER_FRAME),
++        _ => wanted,
++    }
++}
++
++/// Remembers that this revision of the render mode has been applied.
++pub fn mark_render_applied(dir: &Path, render: &Render) -> std::io::Result<()> {
++    std::fs::write(dir.join(RENDER_APPLIED_FILE), render.revision.to_string())
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -310,4 +364,43 @@ mod tests {
+         assert!(graphics_pending(&dir, &graphics));
+         std::fs::remove_dir_all(&dir).unwrap();
+     }
++
++    #[test]
++    fn minecraft_mode_uploads_a_few_chunks_per_frame() {
++        assert_eq!(chunk_uploads(Some(RenderMode::Minecraft), 24), 3);
++        assert_eq!(chunk_uploads(Some(RenderMode::Minecraft), 2), 2);
++        assert_eq!(chunk_uploads(Some(RenderMode::Minecraft), 0), 0);
++        // Everything else keeps the game's own pace.
++        assert_eq!(chunk_uploads(Some(RenderMode::Default), 24), 24);
++        assert_eq!(chunk_uploads(None, 24), 24);
++    }
++
++    #[test]
++    fn the_render_mode_is_read_and_applied_once_per_revision() {
++        let config = LauncherConfig::parse("render.revision=5\nrender.mode=minecraft\n");
++        assert_eq!(config.render, Render {
++            revision: 5,
++            mode: Some(RenderMode::Minecraft),
++        });
++        assert_eq!(
++            LauncherConfig::parse("render.mode=default\n").render.mode,
++            Some(RenderMode::Default)
++        );
++        // Unknown modes and damaged revisions change nothing.
++        let damaged = LauncherConfig::parse("render.mode=gold\nrender.revision=abc\n");
++        assert_eq!(damaged.render, Render::default());
++        // Without a revision nothing is ever pending.
++        let dir = std::env::temp_dir().join(format!("launcher-render-{}", std::process::id()));
++        std::fs::create_dir_all(&dir).unwrap();
++        assert!(!render_pending(&dir, &Render::default()));
++        assert!(render_pending(&dir, &config.render));
++        mark_render_applied(&dir, &config.render).unwrap();
++        assert!(!render_pending(&dir, &config.render));
++        let next = Render {
++            revision: 6,
++            ..config.render
++        };
++        assert!(render_pending(&dir, &next));
++        let _ = std::fs::remove_dir_all(&dir);
++    }
+ }
+diff --git a/voxygen/src/scene/terrain/mod.rs b/voxygen/src/scene/terrain/mod.rs
+index 95e0bb7de..5f82f115d 100644
+--- a/voxygen/src/scene/terrain/mod.rs
++++ b/voxygen/src/scene/terrain/mod.rs
+@@ -1143,9 +1143,14 @@ impl<V: RectRasterableVol> Terrain<V> {
+         let recv_count =
+             scene_data.state.get_delta_time() * CHUNKS_PER_SECOND + self.mesh_recv_overflow;
+         self.mesh_recv_overflow = recv_count.fract();
++        // Whatever is not taken now stays in the channel for the next frame.
++        let uploads = crate::launcher_config::chunk_uploads(
++            crate::launcher_config::current().render.mode,
++            recv_count.floor() as usize,
++        );
+         let incoming_chunks =
+             std::iter::from_fn(|| self.mesh_recv.recv_timeout(Duration::new(0, 0)).ok())
+-                .take(recv_count.floor() as usize)
++                .take(uploads)
+                 .collect::<Vec<_>>(); // Avoid ownership issue
+         for response in incoming_chunks {
+             match self.mesh_todo.get(&response.pos) {
