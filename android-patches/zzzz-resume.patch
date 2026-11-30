@@ -1,0 +1,391 @@
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index dd8da1847036139708c7e6d9fb54f59c6fc56b3a..f5d3c4f4ed7dee4548790fc93d724ca0bde65d0f 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -2,6 +2,9 @@
+     <uses-permission android:name="android.permission.INTERNET" />
+     <!-- The launcher hands downloaded updates to the system package installer. -->
+     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
++    <!-- Keeps a running game alive while the player is in another app. -->
++    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
++    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+     <uses-feature android:glEsVersion="0x00030000" android:required="false" />
+     <uses-feature android:name="android.hardware.vulkan.level" android:version="1" android:required="false" />
+ 
+@@ -24,7 +27,7 @@
+         </activity>
+         <activity
+             android:name=".VelorenGameActivity"
+-            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode"
++            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|density|layoutDirection|colorMode|fontWeightAdjustment|grammaticalGender"
+             android:exported="false"
+             android:launchMode="singleTask"
+             android:process=":game"
+@@ -35,5 +38,14 @@
+                 android:name="android.app.lib_name"
+                 android:value="veloren_voxygen" />
+         </activity>
++        <service
++            android:name=".GameService"
++            android:exported="false"
++            android:foregroundServiceType="specialUse"
++            android:process=":game">
++            <property
++                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
++                android:value="Keeps a running game session while the player is away briefly" />
++        </service>
+     </application>
+ </manifest>
+diff --git a/android/app/src/main/java/net/veloren/android/GameService.java b/android/app/src/main/java/net/veloren/android/GameService.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..7363111eaccf7c05936bf88a2e84b05b891b5a8b
+--- /dev/null
++++ b/android/app/src/main/java/net/veloren/android/GameService.java
+@@ -0,0 +1,70 @@
++package net.veloren.android;
++
++import android.app.Notification;
++import android.app.NotificationChannel;
++import android.app.NotificationManager;
++import android.app.PendingIntent;
++import android.app.Service;
++import android.content.Intent;
++import android.os.IBinder;
++import android.os.Process;
++import android.util.Log;
++
++import java.io.File;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++
++/**
++ * Keeps the game's process alive while the player is in another app or the screen is off.
++ * Without it Android closes or freezes a game in the background, which then starts over
++ * instead of continuing. It runs in the game's process; the activity starts it and, after
++ * a while away, stops it again.
++ */
++public class GameService extends Service {
++    private static final String CHANNEL = "game";
++    private static final int NOTIFICATION = 1;
++
++    @Override
++    public int onStartCommand(Intent intent, int flags, int startId) {
++        NotificationChannel channel = new NotificationChannel(
++                CHANNEL, "Game berjalan", NotificationManager.IMPORTANCE_LOW);
++        getSystemService(NotificationManager.class).createNotificationChannel(channel);
++        PendingIntent back = PendingIntent.getActivity(this, 0,
++                new Intent(this, VelorenGameActivity.class), PendingIntent.FLAG_IMMUTABLE);
++        Notification notification = new Notification.Builder(this, CHANNEL)
++                .setSmallIcon(android.R.drawable.ic_media_play)
++                .setContentTitle("Veloren masih berjalan")
++                .setContentText("Ketuk untuk lanjut bermain.")
++                .setContentIntent(back)
++                .setOngoing(true)
++                .build();
++        try {
++            startForeground(NOTIFICATION, notification);
++        } catch (RuntimeException e) {
++            // The game works without it; it is only easier for the system to close.
++            Log.w("veloren", "Cannot stay in the foreground", e);
++            stopSelf();
++        }
++        return START_NOT_STICKY;
++    }
++
++    /** The player swiped the game away: end it, as without this service. */
++    @Override
++    public void onTaskRemoved(Intent rootIntent) {
++        try {
++            // Tells the launcher that this end is no crash.
++            Files.writeAtomically(
++                    new File(new File(getFilesDir(), "launcher"), ExitReport.CLEAN_FILE),
++                    String.valueOf(Process.myPid()).getBytes(StandardCharsets.UTF_8));
++        } catch (IOException e) {
++            Log.w("veloren", "Cannot record the exit", e);
++        }
++        stopSelf();
++        Process.killProcess(Process.myPid());
++    }
++
++    @Override
++    public IBinder onBind(Intent intent) {
++        return null;
++    }
++}
+diff --git a/android/app/src/main/java/net/veloren/android/VelorenGameActivity.java b/android/app/src/main/java/net/veloren/android/VelorenGameActivity.java
+index 35c480068fd738bb7e08220d9d8f1dec195ee241..9c6c3998974692e523bd44c7894c8c993633e653 100644
+--- a/android/app/src/main/java/net/veloren/android/VelorenGameActivity.java
++++ b/android/app/src/main/java/net/veloren/android/VelorenGameActivity.java
+@@ -37,11 +37,14 @@ import java.nio.charset.StandardCharsets;
+  * <p>A NativeActivity gets no text from the soft keyboard, so while the game wants text
+  * (see {@link TextBridge}) a normal Android text field is shown on top of it.
+  *
+- * <p>It also keeps the system bars away and tells the game how hot the phone is.
++ * <p>It also keeps the system bars away, tells the game how hot the phone is, and keeps
++ * the game alive for a while when the player leaves (see {@link GameService}).
+  */
+ public class VelorenGameActivity extends NativeActivity {
+     private static final long POLL_MILLIS = 150;
+     private static final long HEAT_MILLIS = 5000;
++    /** How long a game the player has left is protected from being closed. */
++    private static final long AWAY_MILLIS = 10 * 60 * 1000;
+ 
+     private final Handler handler = new Handler(Looper.getMainLooper());
+     private final Runnable poll = new Runnable() {
+@@ -58,6 +61,12 @@ public class VelorenGameActivity extends NativeActivity {
+             handler.postDelayed(this, HEAT_MILLIS);
+         }
+     };
++    private final Runnable release = new Runnable() {
++        @Override
++        public void run() {
++            stopService(new Intent(VelorenGameActivity.this, GameService.class));
++        }
++    };
+     private File launcherDirectory;
+     private String lastHeat;
+     private TextBridge bridge;
+@@ -89,6 +98,7 @@ public class VelorenGameActivity extends NativeActivity {
+     protected void onResume() {
+         super.onResume();
+         SystemBars.hide(getWindow());
++        keepAlive();
+         handler.post(poll);
+         handler.post(heatPoll);
+     }
+@@ -100,20 +110,39 @@ public class VelorenGameActivity extends NativeActivity {
+         super.onPause();
+     }
+ 
++    @Override
++    protected void onStop() {
++        // Playing on for hours in a pocket would only drain the battery.
++        handler.postDelayed(release, AWAY_MILLIS);
++        super.onStop();
++    }
++
+     @Override
+     protected void onDestroy() {
+         handler.removeCallbacks(poll);
+         handler.removeCallbacks(heatPoll);
++        handler.removeCallbacks(release);
+         closeTextDialog();
+         boolean finishing = isFinishing();
+         super.onDestroy();
+         if (finishing) {
++            release.run();
+             // Tells the launcher that this end is no crash.
+             write(ExitReport.CLEAN_FILE, String.valueOf(Process.myPid()));
+             Process.killProcess(Process.myPid());
+         }
+     }
+ 
++    /** Only allowed while the game is on screen, so it is done on every return. */
++    private void keepAlive() {
++        handler.removeCallbacks(release);
++        try {
++            startService(new Intent(this, GameService.class));
++        } catch (IllegalStateException e) {
++            android.util.Log.w("veloren", "Cannot start the game service", e);
++        }
++    }
++
+     private void reportHeat() {
+         int status = HeatWatch.UNKNOWN;
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+diff --git a/voxygen/src/render/renderer/mod.rs b/voxygen/src/render/renderer/mod.rs
+index 0e852755f4285f893d58459e409ec4e2b1dd0adc..e5870daea0d7f18625c376df0a31424a4a11c79d 100644
+--- a/voxygen/src/render/renderer/mod.rs
++++ b/voxygen/src/render/renderer/mod.rs
+@@ -195,6 +195,11 @@ pub struct Renderer {
+     max_texture_size: u32,
+     /// Share of the chosen render resolution in use (see `set_heat_scale`).
+     heat_scale: f32,
++    /// The platform has taken the window away (Android), so the surface must
++    /// not be touched.
++    surface_off: bool,
++    /// The surface could not be configured and has to be made anew.
++    surface_lost: bool,
+ }
+ 
+ impl Renderer {
+@@ -686,6 +691,8 @@ impl Renderer {
+             present_modes,
+             max_texture_size,
+             heat_scale: 1.0,
++            surface_off: false,
++            surface_lost: false,
+         })
+     }
+ 
+@@ -807,7 +814,11 @@ impl Renderer {
+             return false;
+         }
+         match self.instance.create_surface(window) {
+-            Ok(surface) => self.surface = surface,
++            Ok(surface) => {
++                self.surface = surface;
++                self.surface_off = false;
++                self.surface_lost = false;
++            },
+             Err(err) => {
+                 error!(?err, "Failed to recreate the surface after resume");
+                 return false;
+@@ -816,10 +827,54 @@ impl Renderer {
+         // Configures the new surface with the current size and rebuilds the
+         // render targets that depend on it.
+         self.on_resize(Vec2::new(dims.width, dims.height));
++        if self.surface_lost {
++            return false;
++        }
+         info!("Render surface rebuilt for the new window at {dims:?}");
+         true
+     }
+ 
++    /// Leaves the surface alone until `recreate_surface`, because its window
++    /// is going away.
++    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
++    pub fn suspend_surface(&mut self) { self.surface_off = true; }
++
++    /// Whether nothing can be drawn until the surface has been made anew.
++    pub fn surface_unusable(&self) -> bool { self.surface_off || self.surface_lost }
++
++    /// Applies the surface settings. On Android the window can disappear at any
++    /// moment (screen locked, another app opened), and wgpu's default way of
++    /// reporting that ends the game; here the surface is only marked as lost,
++    /// to be made anew once there is a window again.
++    fn configure_surface(&mut self) {
++        if self.surface_off {
++            return;
++        }
++        #[cfg(not(target_os = "android"))]
++        self.surface.configure(&self.device, &self.surface_config);
++        #[cfg(target_os = "android")]
++        {
++            use std::{
++                future::Future,
++                pin::pin,
++                task::{Context, Poll, Waker},
++            };
++
++            self.device.push_error_scope(wgpu::ErrorFilter::Internal);
++            self.device.push_error_scope(wgpu::ErrorFilter::Validation);
++            self.surface.configure(&self.device, &self.surface_config);
++            let mut context = Context::from_waker(Waker::noop());
++            // Both scopes have their answer at once on native platforms.
++            for _ in 0..2 {
++                let scope = pin!(self.device.pop_error_scope());
++                if let Poll::Ready(Some(error)) = scope.poll(&mut context) {
++                    warn!(?error, "Could not configure the surface");
++                    self.surface_lost = true;
++                }
++            }
++        }
++    }
++
+     /// Resize internal render targets to match window render target dimensions.
+     pub fn on_resize(&mut self, dims: Vec2<u32>) {
+         // Avoid panics when creating texture with w,h of 0,0.
+@@ -829,7 +884,7 @@ impl Renderer {
+             self.resolution = dims;
+             self.surface_config.width = dims.x;
+             self.surface_config.height = dims.y;
+-            self.surface.configure(&self.device, &self.surface_config);
++            self.configure_surface();
+ 
+             // Resize other render targets
+             let mut scaled_modes = self.other_modes.clone();
+@@ -1161,7 +1216,7 @@ impl Renderer {
+             "Renderer::start_recording_frame"
+         );
+ 
+-        if self.is_minimized {
++        if self.is_minimized || self.surface_unusable() {
+             return Ok(None);
+         }
+ 
+@@ -1351,7 +1406,7 @@ impl Renderer {
+                 if texture.suboptimal {
+                     warn!("Suboptimal swap chain, recreating");
+                     drop(texture);
+-                    self.surface.configure(&self.device, &self.surface_config);
++                    self.configure_surface();
+                     return Ok(None);
+                 } else {
+                     texture
+@@ -1360,7 +1415,7 @@ impl Renderer {
+             // If lost recreate the swap chain
+             Err(err @ wgpu::SurfaceError::Lost) => {
+                 warn!("{}. Recreating swap chain. A frame will be missed", err);
+-                self.surface.configure(&self.device, &self.surface_config);
++                self.configure_surface();
+                 return Ok(None);
+             },
+             Err(wgpu::SurfaceError::Timeout) => {
+@@ -1371,7 +1426,7 @@ impl Renderer {
+             },
+             Err(err @ wgpu::SurfaceError::Outdated) => {
+                 warn!("{}. Recreating the swapchain", err);
+-                self.surface.configure(&self.device, &self.surface_config);
++                self.configure_surface();
+                 return Ok(None);
+             },
+             Err(err @ (wgpu::SurfaceError::OutOfMemory | wgpu::SurfaceError::Other)) => {
+diff --git a/voxygen/src/run.rs b/voxygen/src/run.rs
+index 6a2af6205bade7253ce9d664e3e22b9eae1b5cfe..776d3b391a5daaa519f63548f1a400c588d9a996 100644
+--- a/voxygen/src/run.rs
++++ b/voxygen/src/run.rs
+@@ -119,9 +119,16 @@ pub fn run(
+             // surface must be rebuilt for the new window, or the screen stays black.
+             winit::event::Event::Resumed => {
+                 global_state.window.handle_resumed();
++                #[cfg(target_os = "android")]
++                global_state
++                    .audio
++                    .set_master_volume(global_state.settings.audio.master_volume.get_checked());
+             },
+             winit::event::Event::Suspended => {
+                 global_state.window.handle_suspended();
++                // The game runs on in the background, but quietly.
++                #[cfg(target_os = "android")]
++                global_state.audio.set_master_volume(0.0);
+             },
+             winit::event::Event::LoopExiting => {
+                 // Save any unsaved changes to settings and profile
+diff --git a/voxygen/src/window.rs b/voxygen/src/window.rs
+index fec33b4b1cd17e5d0666c7f10dd277bc3e5332fe..3c9042ca8008e8d0f2ad3776dc831f869f96b368 100644
+--- a/voxygen/src/window.rs
++++ b/voxygen/src/window.rs
+@@ -492,6 +492,7 @@ impl Window {
+     pub fn handle_suspended(&mut self) {
+         tracing::info!("Window suspended, holding off drawing until it is back");
+         self.suspended = true;
++        self.renderer.suspend_surface();
+     }
+ 
+     /// The platform made the native window available again (Android resume
+@@ -510,11 +511,12 @@ impl Window {
+         self.surface_dirty = true;
+     }
+ 
+-    /// Rebuilds the surface if a resume is still waiting for one. Called every
+-    /// frame until it works, because the window may report no size at first.
++    /// Rebuilds the surface if a resume is still waiting for one, or if it was
++    /// lost. Called every frame until it works, because the window may report
++    /// no size at first.
+     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+     pub fn refresh_surface(&mut self) {
+-        if !self.surface_dirty {
++        if self.suspended || !(self.surface_dirty || self.renderer.surface_unusable()) {
+             return;
+         }
+         let size = self.window.inner_size();
+@@ -532,7 +534,7 @@ impl Window {
+     pub fn ready_to_render(&self) -> bool {
+         #[cfg(target_os = "android")]
+         {
+-            !self.suspended && !self.surface_dirty
++            !self.suspended && !self.surface_dirty && !self.renderer.surface_unusable()
+         }
+         #[cfg(not(target_os = "android"))]
+         {
