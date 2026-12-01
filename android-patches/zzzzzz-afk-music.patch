@@ -1,0 +1,895 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 8492beddb981546408de783231a8f4bf8ab862ed..d38d3ae35ec1f693e5d13c721865f522a2d50832 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2574,6 +2574,12 @@ dependencies = [
+  "pin-project-lite",
+ ]
+ 
++[[package]]
++name = "extended"
++version = "0.1.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
++
+ [[package]]
+ name = "fallible-iterator"
+ version = "0.3.0"
+@@ -7850,12 +7856,63 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "a7edef6a96b696d4e0cab5ee9ebb7ca155ed95f30a6b45bbb8b97d2727f02424"
+ dependencies = [
+  "lazy_static",
++ "symphonia-bundle-flac",
++ "symphonia-bundle-mp3",
++ "symphonia-codec-aac",
++ "symphonia-codec-pcm",
+  "symphonia-codec-vorbis",
+  "symphonia-core",
++ "symphonia-format-isomp4",
+  "symphonia-format-ogg",
++ "symphonia-format-riff",
+  "symphonia-metadata",
+ ]
+ 
++[[package]]
++name = "symphonia-bundle-flac"
++version = "0.6.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6405d5c34ff6f8f7ca08a4101efe66d21e180f7322ef9359900a0e55698a7892"
++dependencies = [
++ "log",
++ "symphonia-common",
++ "symphonia-core",
++ "symphonia-metadata",
++]
++
++[[package]]
++name = "symphonia-bundle-mp3"
++version = "0.6.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "98ea5ffc8716bff677dfb3b01b420c7b758de901a72b8c330bf2040ab74b4add"
++dependencies = [
++ "lazy_static",
++ "log",
++ "symphonia-core",
++]
++
++[[package]]
++name = "symphonia-codec-aac"
++version = "0.6.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f5bf8e39552d34a3c4c98333370e62f48c92456d2e814f273b5c3ad7c4a5f45c"
++dependencies = [
++ "lazy_static",
++ "log",
++ "symphonia-common",
++ "symphonia-core",
++]
++
++[[package]]
++name = "symphonia-codec-pcm"
++version = "0.6.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e04ba75686acbe43542fdd374571195f0530c0b7785ca25cc6840e9c6c4b6eea"
++dependencies = [
++ "log",
++ "symphonia-core",
++]
++
+ [[package]]
+ name = "symphonia-codec-vorbis"
+ version = "0.6.1"
+@@ -7892,6 +7949,18 @@ dependencies = [
+  "smallvec",
+ ]
+ 
++[[package]]
++name = "symphonia-format-isomp4"
++version = "0.6.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0e681a70e1870d34e02abf1dbc51e4267c3f1827801474e8870be8c689fc4dc3"
++dependencies = [
++ "log",
++ "symphonia-common",
++ "symphonia-core",
++ "symphonia-metadata",
++]
++
+ [[package]]
+ name = "symphonia-format-ogg"
+ version = "0.6.1"
+@@ -7904,6 +7973,18 @@ dependencies = [
+  "symphonia-metadata",
+ ]
+ 
++[[package]]
++name = "symphonia-format-riff"
++version = "0.6.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "1ff70929083a8c1a5f6cd7c904b6071c7914ad04739b510c2f7239dfc9b7dabe"
++dependencies = [
++ "extended",
++ "log",
++ "symphonia-core",
++ "symphonia-metadata",
++]
++
+ [[package]]
+ name = "symphonia-metadata"
+ version = "0.6.1"
+diff --git a/android/app/src/main/java/net/veloren/android/AfkMusic.java b/android/app/src/main/java/net/veloren/android/AfkMusic.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..86bbce28f08cc89cdd064e84c5cc68f3ca3f4241
+--- /dev/null
++++ b/android/app/src/main/java/net/veloren/android/AfkMusic.java
+@@ -0,0 +1,159 @@
++package net.veloren.android;
++
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.IOException;
++import java.io.InputStream;
++import java.io.OutputStream;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.List;
++import java.util.Locale;
++
++/**
++ * The player's own songs for the AFK cinematic, kept in the launcher's {@code afk-music}
++ * folder where the game finds them ({@code afk_music.rs}). Without any, the game plays its
++ * own music. Free of Android classes so that it can be tested on its own.
++ */
++final class AfkMusic {
++    static final String FOLDER = "afk-music";
++    static final int MAX_SONGS = 50;
++    private static final long MAX_BYTES = 100L * 1024 * 1024;
++    /** What the game can decode. Keep in step with {@code afk_music.rs}. */
++    private static final List<String> EXTENSIONS =
++            Arrays.asList("mp3", "m4a", "ogg", "wav", "flac", "aac");
++
++    private final File folder;
++    private final long maxBytes;
++
++    AfkMusic(File launcherDirectory) {
++        this(launcherDirectory, MAX_BYTES);
++    }
++
++    AfkMusic(File launcherDirectory, long maxBytes) {
++        folder = new File(launcherDirectory, FOLDER);
++        this.maxBytes = maxBytes;
++    }
++
++    /** The songs, in the order the game goes through them. */
++    List<File> songs() {
++        List<File> songs = new ArrayList<>();
++        File[] files = folder.listFiles();
++        if (files != null) {
++            Arrays.sort(files);
++            for (File file : files) {
++                if (file.isFile() && EXTENSIONS.contains(extension(file.getName()))) {
++                    songs.add(file);
++                }
++            }
++        }
++        return songs;
++    }
++
++    /**
++     * Copies a song in. What kind of file it is comes from its contents, so a wrong or
++     * missing ending in {@code suggestedName} does not matter.
++     *
++     * @return the name it was saved as
++     */
++    String add(InputStream input, String suggestedName) throws IOException {
++        if (songs().size() >= MAX_SONGS) {
++            throw new IOException("Daftar lagu penuh (maksimal " + MAX_SONGS + ").");
++        }
++        Files.makeDirectories(folder);
++        File partial = new File(folder, "import.part");
++        try {
++            byte[] start = new byte[64];
++            int length = 0;
++            long total = 0;
++            try (OutputStream output = new FileOutputStream(partial)) {
++                byte[] buffer = new byte[64 * 1024];
++                int count;
++                while ((count = input.read(buffer)) >= 0) {
++                    int wanted = Math.min(count, start.length - length);
++                    System.arraycopy(buffer, 0, start, length, wanted);
++                    length += wanted;
++                    total += count;
++                    if (total > maxBytes) {
++                        throw new IOException(suggestedName + ": terlalu besar (maksimal "
++                                + maxBytes / (1024 * 1024) + " MB).");
++                    }
++                    output.write(buffer, 0, count);
++                }
++            }
++            String type = typeOf(start, length, suggestedName);
++            if (type == null) {
++                throw new IOException(suggestedName + ": format tidak didukung. Pakai MP3, "
++                        + "M4A, OGG (Vorbis), WAV, atau FLAC.");
++            }
++            String base = clean(suggestedName);
++            File target = new File(folder, base + "." + type);
++            for (int copy = 2; target.exists(); copy++) {
++                target = new File(folder, base + " " + copy + "." + type);
++            }
++            if (!partial.renameTo(target)) {
++                throw new IOException("Tidak bisa menyimpan lagu.");
++            }
++            return target.getName();
++        } finally {
++            // Gone already if it was saved.
++            partial.delete();
++        }
++    }
++
++    void remove(File song) throws IOException {
++        if (folder.equals(song.getParentFile())) {
++            Files.delete(song);
++        }
++    }
++
++    /** The ending for a file that begins with these bytes, or null if the game cannot
++     * play it. */
++    static String typeOf(byte[] start, int length, String name) {
++        String text = new String(start, 0, length, StandardCharsets.ISO_8859_1);
++        if (text.startsWith("OggS")) {
++            // The game has no Opus decoder.
++            return text.contains("OpusHead") ? null : "ogg";
++        }
++        if (text.startsWith("RIFF") && text.startsWith("WAVE", 8)) {
++            return "wav";
++        }
++        if (text.startsWith("fLaC")) {
++            return "flac";
++        }
++        if (text.startsWith("ftyp", 4)) {
++            return "m4a";
++        }
++        if (text.startsWith("ID3")) {
++            return "mp3";
++        }
++        if (length >= 2 && (start[0] & 0xff) == 0xff) {
++            if ((start[1] & 0xf6) == 0xf0) {
++                return "aac";
++            }
++            // An MPEG frame of layer III.
++            if ((start[1] & 0xe6) == 0xe2) {
++                return "mp3";
++            }
++        }
++        // Some MP3 files have other bytes before the first frame.
++        return "mp3".equals(extension(name)) ? "mp3" : null;
++    }
++
++    private static String extension(String name) {
++        int dot = name.lastIndexOf('.');
++        return dot < 0 ? "" : name.substring(dot + 1).toLowerCase(Locale.ROOT);
++    }
++
++    /** A safe file name without the ending. */
++    static String clean(String name) {
++        String base = name.replaceAll("\\.[A-Za-z0-9]{1,5}$", "")
++                .replaceAll("[^\\p{L}\\p{N} ._()'&,\\[\\]-]", "_")
++                .trim();
++        if (base.length() > 50) {
++            base = base.substring(0, 50).trim();
++        }
++        return base.isEmpty() || base.startsWith(".") ? "lagu" + base : base;
++    }
++}
+diff --git a/android/app/src/main/java/net/veloren/android/LauncherActivity.java b/android/app/src/main/java/net/veloren/android/LauncherActivity.java
+index 2ea9a49e4b2dc864322b1233a08484a4d9cacf5f..a2bcb2c8cbaa3617cb7e695fb0bf8355ee5c59c1 100644
+--- a/android/app/src/main/java/net/veloren/android/LauncherActivity.java
++++ b/android/app/src/main/java/net/veloren/android/LauncherActivity.java
+@@ -73,6 +73,7 @@ public class LauncherActivity extends Activity {
+     private static final int AUTO_START_SECONDS = 3;
+     private static final long SPARE_BYTES = 200L * 1024 * 1024;
+     private static final int PICK_PACK = 1;
++    private static final int PICK_MUSIC = 2;
+     private static final String[] PAGES =
+             {"Main", "Akun", "Kontrol", "Resource Pack", "Grafis", "Shader", "Server"};
+     private static final int MAIN_PAGE = 0;
+@@ -110,6 +111,8 @@ public class LauncherActivity extends Activity {
+     private ResourcePacks packs;
+     /** Set while resource packs are being changed in the background. */
+     private boolean packsBusy;
++    private AfkMusic afkMusic;
++    private boolean musicBusy;
+ 
+     private View home;
+     private ControlEditor editor;
+@@ -169,6 +172,7 @@ public class LauncherActivity extends Activity {
+         config = LauncherConfig.load(launcherDirectory);
+         saveConfig();
+         packs = new ResourcePacks(launcherDirectory);
++        afkMusic = new AfkMusic(launcherDirectory);
+         servers = ServerList.load(launcherDirectory);
+         buildLayout();
+         showPage(0);
+@@ -239,6 +243,10 @@ public class LauncherActivity extends Activity {
+             toast("Tunggu, resource pack sedang disiapkan.");
+             return;
+         }
++        if (musicBusy) {
++            toast("Tunggu, lagu sedang disalin.");
++            return;
++        }
+         storeAccountFields();
+         if (!saveConfig() || !writeLaunchRequest()) {
+             stopCountdown();
+@@ -853,6 +861,10 @@ public class LauncherActivity extends Activity {
+     @Override
+     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+         super.onActivityResult(requestCode, resultCode, data);
++        if (requestCode == PICK_MUSIC && resultCode == RESULT_OK && data != null) {
++            addSongs(data);
++            return;
++        }
+         if (requestCode != PICK_PACK || resultCode != RESULT_OK || data == null
+                 || data.getData() == null) {
+             return;
+@@ -1055,6 +1067,100 @@ public class LauncherActivity extends Activity {
+         });
+         Widgets.add(names, namesRow);
+         Widgets.addWide(graphicsPage, names);
++
++        addAfkMusic();
++    }
++
++    private void addAfkMusic() {
++        List<File> songs = afkMusic.songs();
++        LinearLayout card = choiceCard("AFK: musik",
++                (songs.isEmpty()
++                        ? "Belum ada lagu sendiri, jadi lagu bawaan game yang diputar. "
++                        : "Lagu di bawah diputar bergantian selama AFK, menggantikan lagu "
++                                + "bawaan game. ")
++                        + "Format MP3, M4A, OGG, WAV, atau FLAC. Volumenya mengikuti volume "
++                        + "musik di game.");
++        Button add = Widgets.button(this, musicBusy ? "Menyalin..." : "Tambah lagu",
++                this::pickMusic);
++        add.setEnabled(!musicBusy);
++        Widgets.add(card, add);
++        for (File song : songs) {
++            LinearLayout row = Widgets.row(this);
++            row.setGravity(Gravity.CENTER_VERTICAL);
++            row.addView(Widgets.text(this, song.getName(), 14, Widgets.TEXT),
++                    new LinearLayout.LayoutParams(0,
++                            LinearLayout.LayoutParams.WRAP_CONTENT, 1));
++            Button remove = Widgets.button(this, "Hapus", () -> {
++                try {
++                    afkMusic.remove(song);
++                } catch (IOException e) {
++                    toast(e.getMessage());
++                }
++                refreshGraphics();
++            });
++            remove.setEnabled(!musicBusy);
++            Widgets.add(row, remove);
++            Widgets.addWide(card, row);
++        }
++        Widgets.addWide(graphicsPage, card);
++    }
++
++    private void pickMusic() {
++        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT)
++                .addCategory(Intent.CATEGORY_OPENABLE)
++                .setType("*/*")
++                // Some file managers call OGG files "application/ogg".
++                .putExtra(Intent.EXTRA_MIME_TYPES,
++                        new String[] {"audio/*", "application/ogg"})
++                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
++        try {
++            startActivityForResult(pick, PICK_MUSIC);
++        } catch (ActivityNotFoundException e) {
++            toast("Tidak ada aplikasi pemilih berkas.");
++        }
++    }
++
++    /** Copies the picked songs in, away from the UI thread. */
++    private void addSongs(Intent data) {
++        List<Uri> picked = new ArrayList<>();
++        ClipData several = data.getClipData();
++        if (several != null) {
++            for (int index = 0; index < several.getItemCount(); index++) {
++                picked.add(several.getItemAt(index).getUri());
++            }
++        } else if (data.getData() != null) {
++            picked.add(data.getData());
++        }
++        if (picked.isEmpty() || musicBusy) {
++            return;
++        }
++        stopCountdown();
++        musicBusy = true;
++        refreshGraphics();
++        new Thread(() -> {
++            int added = 0;
++            String problem = null;
++            for (Uri uri : picked) {
++                try (InputStream input = getContentResolver().openInputStream(uri)) {
++                    if (input == null) {
++                        throw new IOException("Berkas tidak bisa dibuka.");
++                    }
++                    afkMusic.add(input, displayName(uri));
++                    added++;
++                } catch (IOException | RuntimeException e) {
++                    // The other songs still get their turn.
++                    problem = e.getMessage();
++                }
++            }
++            final String message = problem != null ? problem : added + " lagu ditambahkan.";
++            runOnUiThread(() -> {
++                musicBusy = false;
++                if (!isDestroyed()) {
++                    toast(message);
++                    refreshGraphics();
++                }
++            });
++        }, "afk-music").start();
+     }
+ 
+     private void afkDelay(LinearLayout row, String label, int seconds) {
+@@ -1535,7 +1641,7 @@ public class LauncherActivity extends Activity {
+     private void upToDate() {
+         // Do not leave for the game while the player is busy elsewhere in the launcher.
+         // A crash report is there to be read first.
+-        if (!config.autoStart || packsBusy || editor != null
++        if (!config.autoStart || packsBusy || musicBusy || editor != null
+                 || exitCard.getVisibility() == View.VISIBLE
+                 || pages[MAIN_PAGE].getVisibility() != View.VISIBLE) {
+             show("Sudah versi terbaru", "", button("Cek lagi", this::checkForUpdate));
+diff --git a/voxygen/Cargo.toml b/voxygen/Cargo.toml
+index 8ca572b512db00203b6a77c73371235b7c55a6f8..444e9388c04d7c7d5dc5790388542d8ac45a56a2 100644
+--- a/voxygen/Cargo.toml
++++ b/voxygen/Cargo.toml
+@@ -123,6 +123,13 @@ kira = { version = "0.12", default-features = false, features = [
+     "symphonia",
+     "ogg",
+     "vorbis",
++    # Songs of the player's own for the AFK cinematic.
++    "mp3",
++    "aac",
++    "isomp4",
++    "wav",
++    "pcm",
++    "flac",
+ ] }
+ lazy_static = { workspace = true }
+ native-dialog = { version = "0.9.0", optional = true }
+diff --git a/voxygen/src/afk_music.rs b/voxygen/src/afk_music.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..194fd1fd256f8d26de427776ebb006c9b30e4925
+--- /dev/null
++++ b/voxygen/src/afk_music.rs
+@@ -0,0 +1,156 @@
++//! The player's own songs for the AFK cinematic, added in the launcher. They are
++//! plain files in the launcher's folder; without any that play, the cinematic has
++//! the game's soundtrack.
++
++use std::path::{Path, PathBuf};
++
++/// The folder in the launcher's directory that holds the songs.
++pub const FOLDER: &str = "afk-music";
++/// What the game can decode. Keep in step with `AfkMusic.java` and the features
++/// of `kira` in `Cargo.toml`.
++const EXTENSIONS: [&str; 6] = ["mp3", "m4a", "ogg", "wav", "flac", "aac"];
++/// A song that ends sooner than this, in seconds, did not really play.
++const SHORTEST_SONG: f32 = 3.0;
++
++/// The songs in `folder`, in the order of their names.
++pub fn songs(folder: &Path) -> Vec<PathBuf> {
++    let Ok(entries) = std::fs::read_dir(folder) else {
++        return Vec::new();
++    };
++    let mut songs: Vec<PathBuf> = entries
++        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
++        .filter(|path| {
++            path.is_file()
++                && path
++                    .extension()
++                    .and_then(|extension| extension.to_str())
++                    .is_some_and(|extension| {
++                        EXTENSIONS
++                            .iter()
++                            .any(|known| extension.eq_ignore_ascii_case(known))
++                    })
++        })
++        .collect();
++    songs.sort();
++    songs
++}
++
++/// Goes through the songs one after another, across several cinematics.
++#[derive(Debug, Default)]
++pub struct Playlist {
++    songs: Vec<PathBuf>,
++    next: usize,
++    /// Songs in a row that would not play.
++    failures: usize,
++}
++
++impl Playlist {
++    /// `first` picks the song to begin with; any number will do.
++    pub fn new(first: usize) -> Self {
++        Self {
++            next: first,
++            ..Self::default()
++        }
++    }
++
++    /// Takes the songs that are there now and gives every one a new chance.
++    pub fn reload(&mut self, songs: Vec<PathBuf>) {
++        self.songs = songs;
++        self.failures = 0;
++    }
++
++    /// The next song, or `None` if there is none or all of them have failed.
++    pub fn next_song(&mut self) -> Option<PathBuf> {
++        if self.failures >= self.songs.len() {
++            return None;
++        }
++        let index = self.next % self.songs.len();
++        self.next = index + 1;
++        Some(self.songs[index].clone())
++    }
++
++    /// The song given last stopped by itself after `seconds`; 0 if it never
++    /// started.
++    pub fn ended(&mut self, seconds: f32) {
++        if seconds < SHORTEST_SONG {
++            self.failures += 1;
++        } else {
++            self.failures = 0;
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn names(playlist: &mut Playlist, count: usize) -> Vec<String> {
++        (0..count)
++            .map(|_| {
++                let song = playlist.next_song().map(|p| p.display().to_string());
++                playlist.ended(100.0);
++                song.unwrap_or_default()
++            })
++            .collect()
++    }
++
++    #[test]
++    fn only_music_files_are_songs_in_name_order() {
++        let folder = std::env::temp_dir().join(format!("afk-music-{}", std::process::id()));
++        std::fs::create_dir_all(folder.join("folder.mp3")).unwrap();
++        for name in [
++            "b.MP3",
++            "a.ogg",
++            "c.flac",
++            "d.m4a",
++            "e.wav",
++            "f.aac",
++            "notes.txt",
++            "g.mp3.tmp",
++        ] {
++            std::fs::write(folder.join(name), b"x").unwrap();
++        }
++        let found: Vec<_> = songs(&folder)
++            .iter()
++            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
++            .collect();
++        assert_eq!(
++            found,
++            ["a.ogg", "b.MP3", "c.flac", "d.m4a", "e.wav", "f.aac"]
++        );
++        assert!(songs(&folder.join("missing")).is_empty());
++        std::fs::remove_dir_all(&folder).unwrap();
++    }
++
++    #[test]
++    fn songs_take_turns_from_the_chosen_start() {
++        let mut playlist = Playlist::new(4);
++        playlist.reload(vec!["a".into(), "b".into(), "c".into()]);
++        assert_eq!(names(&mut playlist, 4), ["b", "c", "a", "b"]);
++        // A later cinematic goes on with the following song.
++        playlist.reload(vec!["a".into(), "b".into(), "c".into()]);
++        assert_eq!(names(&mut playlist, 1), ["c"]);
++        // Songs removed in the meantime do not matter.
++        playlist.reload(vec!["z".into()]);
++        assert_eq!(names(&mut playlist, 2), ["z", "z"]);
++    }
++
++    #[test]
++    fn gives_up_once_every_song_has_failed() {
++        let mut playlist = Playlist::new(0);
++        assert_eq!(playlist.next_song(), None);
++        playlist.reload(vec!["a".into(), "b".into()]);
++        assert!(playlist.next_song().is_some());
++        playlist.ended(0.0);
++        // One that plays forgives the failure before it.
++        assert!(playlist.next_song().is_some());
++        playlist.ended(60.0);
++        for _ in 0..2 {
++            assert!(playlist.next_song().is_some());
++            playlist.ended(0.5);
++        }
++        assert_eq!(playlist.next_song(), None);
++        playlist.reload(vec!["a".into()]);
++        assert!(playlist.next_song().is_some());
++    }
++}
+diff --git a/voxygen/src/audio/channel.rs b/voxygen/src/audio/channel.rs
+index 62d4a3e33ab9a745ba99eeb512552ae62ad3f866..c4eeed9f7bc1f1c2cbf2e2c128f69500bc0fcd82 100644
+--- a/voxygen/src/audio/channel.rs
++++ b/voxygen/src/audio/channel.rs
+@@ -49,6 +49,8 @@ pub enum MusicChannelTag {
+     TitleMusic,
+     Exploration,
+     Combat,
++    /// A song of the player's own, from a file.
++    OwnSong,
+ }
+ 
+ /// A MusicChannel is designed to play music which
+diff --git a/voxygen/src/audio/mod.rs b/voxygen/src/audio/mod.rs
+index 21b082bab045bc56c9bfba80a073433afc8845e9..3c33c734d804bd01a9981cb14bdd8df6138c7b91 100644
+--- a/voxygen/src/audio/mod.rs
++++ b/voxygen/src/audio/mod.rs
+@@ -24,12 +24,13 @@ use kira::{
+     clock::{ClockHandle, ClockSpeed, ClockTime},
+     effect::filter::{FilterBuilder, FilterHandle},
+     listener::ListenerHandle,
++    sound::streaming::StreamingSoundData,
+     track::{SpatialTrackBuilder, TrackBuilder, TrackHandle},
+ };
+ use music::MusicTransitionManifest;
+ use sfx::{SfxEvent, SfxTag, SfxTriggerItem};
+-use soundcache::load_ogg;
+-use std::{cmp::Ordering, collections::VecDeque, time::Duration};
++use soundcache::{AnySoundData, load_ogg};
++use std::{cmp::Ordering, collections::VecDeque, path::Path, time::Duration};
+ use strum::Display;
+ use tracing::{debug, error, info, warn};
+ 
+@@ -44,6 +45,9 @@ use crate::{
+     hud::Subtitle,
+ };
+ 
++/// Seconds to fade a player's own song in and out.
++const OWN_SONG_FADE: f32 = 2.0;
++
+ pub fn to_decibels(amplitude: f32) -> Decibels {
+     if amplitude <= 0.001 {
+         Decibels::SILENCE
+@@ -585,6 +589,58 @@ impl AudioFrontend {
+         }
+     }
+ 
++    /// Plays a sound file of the player's own as music, in place of whatever is
++    /// playing. Returns false if the file cannot be played.
++    pub fn play_music_file(&mut self, path: &Path) -> bool {
++        let Some(inner) = &mut self.inner else {
++            return false;
++        };
++        let source = match StreamingSoundData::from_file(path) {
++            Ok(source) => AnySoundData::Streaming(source),
++            Err(error) => {
++                warn!(?path, ?error, "Cannot play this music file");
++                return false;
++            },
++        };
++        for channel in &mut inner.channels.music {
++            channel.fade_out(OWN_SONG_FADE, None);
++        }
++        let now = inner.clock().time();
++        if inner
++            .channels
++            .get_music_channel(MusicChannelTag::OwnSong)
++            .is_none()
++        {
++            inner.create_music_channel(MusicChannelTag::OwnSong);
++        }
++        let Some(channel) = inner.channels.get_music_channel(MusicChannelTag::OwnSong) else {
++            return false;
++        };
++        // A song still fading out goes on doing so without its handle.
++        channel.set_source(None);
++        channel.play(source, now, Some(OWN_SONG_FADE), None);
++        !channel.is_done()
++    }
++
++    /// Whether a song started by [`Self::play_music_file`] is still playing.
++    pub fn music_file_playing(&self) -> bool {
++        self.inner.as_ref().is_some_and(|inner| {
++            inner
++                .channels
++                .music
++                .iter()
++                .any(|c| c.get_tag() == MusicChannelTag::OwnSong && !c.is_done())
++        })
++    }
++
++    pub fn stop_music_file(&mut self) {
++        if let Some(inner) = &mut self.inner
++            && let Some(channel) = inner.channels.get_music_channel(MusicChannelTag::OwnSong)
++        {
++            channel.fade_out(OWN_SONG_FADE, None);
++        }
++    }
++
+     /// Turn on or off looping
+     pub fn set_loop(&mut self, channel_tag: MusicChannelTag, sound_loops: bool) {
+         if let Some(inner) = self.inner.as_mut() {
+diff --git a/voxygen/src/audio/music.rs b/voxygen/src/audio/music.rs
+index aef07e72c7a68cabf89ba88761495501b2bad726..de15b9997670a217be337d80fa19e1cbb847f48e 100644
+--- a/voxygen/src/audio/music.rs
++++ b/voxygen/src/audio/music.rs
+@@ -43,7 +43,10 @@
+ //!   tracks
+ //! - If you are not the author of the track, ensure that the song's licensing
+ //!   permits usage of the track for non-commercial use
+-use crate::audio::{AudioFrontend, MusicChannelTag};
++use crate::{
++    afk_music,
++    audio::{AudioFrontend, MusicChannelTag},
++};
+ use client::Client;
+ use common::{
+     assets::{Asset, AssetCache, AssetExt, AssetHandle, BoxedError, Ron, SharedString},
+@@ -59,6 +62,7 @@ use hashbrown::HashMap;
+ use kira::clock::ClockTime;
+ use rand::{RngExt, prelude::IndexedRandom, rng, rngs::ThreadRng};
+ use serde::Deserialize;
++use std::{path::PathBuf, time::Instant};
+ use tracing::{debug, trace, warn};
+ 
+ /// Collection of all the tracks
+@@ -173,6 +177,20 @@ pub struct MusicMgr {
+     loop_points: Option<(f32, f32)>,
+     /// The last known site the player was in, used to detect site transition
+     last_site: SiteKindMeta,
++    /// The player's own songs, for the AFK cinematic.
++    own_songs: afk_music::Playlist,
++    /// Since when one of them has been playing. The soundtrack waits meanwhile.
++    own_song: Option<Instant>,
++    cinematic: bool,
++}
++
++/// The songs added in the launcher, which only the Android game has.
++fn own_song_files() -> Vec<PathBuf> {
++    #[cfg(target_os = "android")]
++    let folder = crate::launcher_bridge::directory().map(|dir| dir.join(afk_music::FOLDER));
++    #[cfg(not(target_os = "android"))]
++    let folder: Option<PathBuf> = None;
++    folder.map_or_else(Vec::new, |folder| afk_music::songs(&folder))
+ }
+ 
+ #[derive(Deserialize)]
+@@ -225,6 +243,9 @@ impl MusicMgr {
+             track_length: 0.0,
+             loop_points: None,
+             last_site: SiteKindMeta::Void,
++            own_songs: afk_music::Playlist::new(rng().random_range(0..1000)),
++            own_song: None,
++            cinematic: false,
+         }
+     }
+ 
+@@ -238,6 +259,9 @@ impl MusicMgr {
+         {
+             return;
+         }
++        if self.own_song.is_some() {
++            return;
++        }
+ 
+         let mut activity_state = MusicActivity::Explore;
+ 
+@@ -457,8 +481,45 @@ impl MusicMgr {
+         }
+     }
+ 
++    /// To be called every frame with whether the AFK cinematic is running. It has
++    /// the player's own songs; without any that play, the soundtrack without
++    /// silence between its tracks.
++    pub fn set_cinematic(&mut self, audio: &mut AudioFrontend, running: bool) {
++        if !running || !audio.music_enabled() {
++            self.cinematic = false;
++            if self.own_song.take().is_some() {
++                audio.stop_music_file();
++                self.reset_track(audio);
++            }
++            return;
++        }
++        if !self.cinematic {
++            self.cinematic = true;
++            self.own_songs.reload(own_song_files());
++        }
++        if let Some(started) = self.own_song {
++            if audio.music_file_playing() {
++                return;
++            }
++            self.own_songs.ended(started.elapsed().as_secs_f32());
++            self.own_song = None;
++        }
++        while let Some(song) = self.own_songs.next_song() {
++            if audio.play_music_file(&song) {
++                self.own_song = Some(Instant::now());
++                self.current_track = song
++                    .file_stem()
++                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
++                self.current_artist = String::from("None");
++                return;
++            }
++            self.own_songs.ended(0.0);
++        }
++        self.skip_gap();
++    }
++
+     /// Ends a silence between two tracks, so that the next one starts now.
+-    pub fn skip_gap(&mut self) {
++    fn skip_gap(&mut self) {
+         if self.is_gap {
+             self.gap_length = 0.0;
+             self.gap_time = -1.0;
+diff --git a/voxygen/src/launcher_bridge.rs b/voxygen/src/launcher_bridge.rs
+index 185d7ff485245c7b3b120cd7dd51dcca7f384730..130968e841d5a86a3f61a9850ada5ae0b9b5e1a8 100644
+--- a/voxygen/src/launcher_bridge.rs
++++ b/voxygen/src/launcher_bridge.rs
+@@ -123,6 +123,9 @@ pub fn start(dir: &Path) {
+ /// The launcher's request, only the first time it is asked for.
+ pub fn take_launch() -> Option<Launch> { LAUNCH.lock().ok().and_then(|mut stored| stored.take()) }
+ 
++/// The launcher's folder, once the game has been told where it is.
++pub fn directory() -> Option<&'static Path> { DIRECTORY.get().map(PathBuf::as_path) }
++
+ /// The keyboard of this run, if there is a launcher folder.
+ pub fn keyboard() -> Option<Keyboard> { DIRECTORY.get().map(|dir| Keyboard::new(dir)) }
+ 
+diff --git a/voxygen/src/lib.rs b/voxygen/src/lib.rs
+index a7e1cebc54f10b16e6e6ea01c738f1fbb476928e..b9c978749c7b7d1cbceafe10e3aae221e24f0d26 100644
+--- a/voxygen/src/lib.rs
++++ b/voxygen/src/lib.rs
+@@ -12,6 +12,7 @@
+ #[macro_use]
+ pub mod ui;
+ pub(crate) mod afk;
++pub(crate) mod afk_music;
+ #[cfg(target_os = "android")] mod android_log;
+ pub mod app;
+ pub mod audio;
+diff --git a/voxygen/src/session/mod.rs b/voxygen/src/session/mod.rs
+index b1429d80f3431c88034c7af157c3b022a8f9e063..5c321f82f31c0c640be00311919e6ef3a16cc724 100644
+--- a/voxygen/src/session/mod.rs
++++ b/voxygen/src/session/mod.rs
+@@ -509,7 +509,7 @@ impl SessionState {
+     }
+ 
+     /// Moves the cinematic's camera on, if it is running.
+-    fn maintain_afk(&mut self, global_state: &GlobalState, dt: f32) {
++    fn maintain_afk(&mut self, global_state: &mut GlobalState, dt: f32) {
+         let config = &launcher_config::current().afk;
+         let frame = if self.afk.is_running() {
+             let client = self.client.borrow();
+@@ -560,10 +560,12 @@ impl SessionState {
+ 
+         self.scene.set_cinematic(frame.map(|frame| frame.pose));
+         self.hud.set_cinematic(frame.map(|frame| frame.overlay));
+-        // With music switched on, the cinematic is not left in silence.
+-        if frame.is_some() && !global_state.paused() {
+-            self.scene.music_mgr.skip_gap();
+-        }
++        // With music switched on: the player's own songs, or the soundtrack without
++        // its pauses.
++        let running = frame.is_some() && !global_state.paused();
++        self.scene
++            .music_mgr
++            .set_cinematic(&mut global_state.audio, running);
+     }
+ 
+     /// Tick the session (and the client attached to it).
