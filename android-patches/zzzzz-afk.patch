@@ -1,8 +1,8 @@
 diff --git a/android/app/src/main/java/net/veloren/android/LauncherActivity.java b/android/app/src/main/java/net/veloren/android/LauncherActivity.java
-index b90053418112cdc52f00590a46cd49640b4794c9..fa319b83c6b29002946a5d0ed83654938ba200a9 100644
+index 050d035c5095442053192c9bbf0de5b4a78da1ee..85ceedf21448125dc95f1c5718c522ba777b7eb4 100644
 --- a/android/app/src/main/java/net/veloren/android/LauncherActivity.java
 +++ b/android/app/src/main/java/net/veloren/android/LauncherActivity.java
-@@ -926,6 +926,104 @@ public class LauncherActivity extends Activity {
+@@ -957,6 +957,104 @@ public class LauncherActivity extends Activity {
          });
          Widgets.add(shadow, shadowRow);
          Widgets.addWide(graphicsPage, shadow);
@@ -108,7 +108,7 @@ index b90053418112cdc52f00590a46cd49640b4794c9..fa319b83c6b29002946a5d0ed8365493
  
      private void setHeatGuard(boolean on) {
 diff --git a/android/app/src/main/java/net/veloren/android/LauncherConfig.java b/android/app/src/main/java/net/veloren/android/LauncherConfig.java
-index ed2a3fabe16ce1ec4a0e98a484d2339ab48cd06b..7c020f43f4617bf45a16df923058aeb6702b002c 100644
+index 644bd08b3b3a516298710a1139f7590877658133..51ed35505a6209715d3d204b44eb7ee48ddf93b6 100644
 --- a/android/app/src/main/java/net/veloren/android/LauncherConfig.java
 +++ b/android/app/src/main/java/net/veloren/android/LauncherConfig.java
 @@ -21,6 +21,9 @@ final class LauncherConfig {
@@ -121,7 +121,7 @@ index ed2a3fabe16ce1ec4a0e98a484d2339ab48cd06b..7c020f43f4617bf45a16df923058aeb6
  
      /** Where a button is: anchor L, C or R, offset and row in screen heights. */
      static final class Spot {
-@@ -154,6 +157,16 @@ final class LauncherConfig {
+@@ -163,6 +166,16 @@ final class LauncherConfig {
      /** "default" (Veloren's own look) or "minecraft" (pixel blocks, flat clouds). */
      String renderMode = MODE_DEFAULT;
  
@@ -138,7 +138,7 @@ index ed2a3fabe16ce1ec4a0e98a484d2339ab48cd06b..7c020f43f4617bf45a16df923058aeb6
      static final String PLAY_MENU = "menu";
      static final String PLAY_MULTIPLAYER = "multiplayer";
      static final String PLAY_SOLO = "solo";
-@@ -243,6 +256,12 @@ final class LauncherConfig {
+@@ -252,6 +265,12 @@ final class LauncherConfig {
              line(text, "perf.shadows", shadows ? "1" : "0");
          }
          line(text, "heat.guard", heatGuard ? "1" : "0");
@@ -151,7 +151,7 @@ index ed2a3fabe16ce1ec4a0e98a484d2339ab48cd06b..7c020f43f4617bf45a16df923058aeb6
          if (blocksRevision != 0) {
              line(text, "blocks.revision", String.valueOf(blocksRevision));
              line(text, "blocks.style", blockStyle);
-@@ -316,6 +335,26 @@ final class LauncherConfig {
+@@ -331,6 +350,26 @@ final class LauncherConfig {
                      case "heat.guard":
                          config.heatGuard = !value.equals("0");
                          break;
@@ -1011,10 +1011,10 @@ index 38972675390750dd1dbdb5445fedcb54c228d763..8714ea8fdef48101eeb5dd3aca0cf170
          }
      }
 diff --git a/voxygen/src/launcher_config.rs b/voxygen/src/launcher_config.rs
-index b593bf1c7960edaf6577b89427b0592d276b93f0..a1f46020c1bbcbee017631e55c292730e3108c75 100644
+index 7c6e0c1e950b20e0a1d8eae820055d43b9f9a010..aa2f49e9dc5db1e0380bb5ac886a845a9bc6948b 100644
 --- a/voxygen/src/launcher_config.rs
 +++ b/voxygen/src/launcher_config.rs
-@@ -13,6 +13,12 @@
+@@ -17,6 +17,12 @@
  //! render.revision=5
  //! render.mode=minecraft        (or default)
  //! heat.guard=1                 (0 keeps full speed on a hot phone)
@@ -1027,7 +1027,7 @@ index b593bf1c7960edaf6577b89427b0592d276b93f0..a1f46020c1bbcbee017631e55c292730
  //! ```
  //!
  //! Offsets and rows are fractions of the screen height; the anchor says whether
-@@ -97,6 +103,41 @@ pub struct Render {
+@@ -139,6 +145,41 @@ pub struct Render {
      pub mode: Option<RenderMode>,
  }
  
@@ -1069,23 +1069,23 @@ index b593bf1c7960edaf6577b89427b0592d276b93f0..a1f46020c1bbcbee017631e55c292730
  #[derive(Clone, Debug, PartialEq)]
  pub struct LauncherConfig {
      pub movement: Movement,
-@@ -108,6 +149,7 @@ pub struct LauncherConfig {
-     pub render: Render,
+@@ -151,6 +192,7 @@ pub struct LauncherConfig {
+     pub shader: Shader,
      /// Draw less while the phone is hot.
      pub heat_guard: bool,
 +    pub afk: Afk,
  }
  
  impl Default for LauncherConfig {
-@@ -120,6 +162,7 @@ impl Default for LauncherConfig {
-             blocks: Blocks::default(),
+@@ -164,6 +206,7 @@ impl Default for LauncherConfig {
              render: Render::default(),
+             shader: Shader::default(),
              heat_guard: true,
 +            afk: Afk::default(),
          }
      }
  }
-@@ -182,6 +225,20 @@ impl LauncherConfig {
+@@ -226,6 +269,20 @@ impl LauncherConfig {
                  },
                  "perf.shadows" => graphics.shadows = Some(value != "0"),
                  "heat.guard" => config.heat_guard = value != "0",
@@ -1106,7 +1106,7 @@ index b593bf1c7960edaf6577b89427b0592d276b93f0..a1f46020c1bbcbee017631e55c292730
                  "blocks.revision" => config.blocks.revision = value.parse().unwrap_or(0),
                  "blocks.style" => {
                      config.blocks.style = match value {
-@@ -350,6 +407,30 @@ mod tests {
+@@ -429,6 +486,30 @@ mod tests {
          assert!(!LauncherConfig::parse("heat.guard=0\n").heat_guard);
      }
  

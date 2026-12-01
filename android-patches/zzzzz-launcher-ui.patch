@@ -1,0 +1,372 @@
+diff --git a/android/app/src/main/java/net/veloren/android/LauncherActivity.java b/android/app/src/main/java/net/veloren/android/LauncherActivity.java
+index 85ceedf21448125dc95f1c5718c522ba777b7eb4..2ea9a49e4b2dc864322b1233a08484a4d9cacf5f 100644
+--- a/android/app/src/main/java/net/veloren/android/LauncherActivity.java
++++ b/android/app/src/main/java/net/veloren/android/LauncherActivity.java
+@@ -296,14 +296,19 @@ public class LauncherActivity extends Activity {
+ 
+         LinearLayout sidebar = Widgets.column(this);
+         sidebar.setBackgroundColor(Widgets.SIDEBAR);
+-        sidebar.setPadding(dp(10), dp(14), dp(10), dp(10));
+-        TextView title = Widgets.text(this, "VELOREN", 22, Widgets.TEXT);
++        sidebar.setPadding(dp(12), dp(18), dp(12), dp(12));
++        TextView title = Widgets.heading(this, "VELOREN", 22, Widgets.TEXT);
+         title.setGravity(Gravity.CENTER);
+-        title.setLetterSpacing(0.15f);
++        title.setLetterSpacing(0.2f);
+         Widgets.addWide(sidebar, title);
++        TextView subtitle = Widgets.text(this, "ANDROID", 11, Widgets.ACCENT);
++        subtitle.setGravity(Gravity.CENTER);
++        subtitle.setLetterSpacing(0.35f);
++        Widgets.addWide(sidebar, subtitle);
++        sidebar.addView(new View(this), new LinearLayout.LayoutParams(1, dp(16)));
+         for (int index = 0; index < PAGES.length; index++) {
+             final int page = index;
+-            tabs[index] = Widgets.button(this, PAGES[index], () -> {
++            tabs[index] = Widgets.tab(this, PAGES[index], () -> {
+                 stopCountdown();
+                 showPage(page);
+             });
+@@ -314,7 +319,7 @@ public class LauncherActivity extends Activity {
+         sideScroll.setBackgroundColor(Widgets.SIDEBAR);
+         sideScroll.addView(sidebar);
+         root.addView(sideScroll,
+-                new LinearLayout.LayoutParams(dp(170), LinearLayout.LayoutParams.MATCH_PARENT));
++                new LinearLayout.LayoutParams(dp(176), LinearLayout.LayoutParams.MATCH_PARENT));
+ 
+         FrameLayout content = new FrameLayout(this);
+         accountPage = Widgets.column(this);
+@@ -327,12 +332,19 @@ public class LauncherActivity extends Activity {
+         LinearLayout[] columns = {mainPage, accountPage, controlsPage, packsPage,
+                 graphicsPage, shaderPage, serverPage};
+         for (int index = 0; index < columns.length; index++) {
+-            columns[index].setPadding(dp(18), dp(14), dp(18), dp(14));
++            columns[index].setPadding(dp(18), dp(10), dp(18), dp(14));
+             ScrollView scroll = new ScrollView(this);
+             scroll.setFillViewport(true);
+             scroll.addView(columns[index]);
+-            pages[index] = scroll;
+-            content.addView(scroll);
++            // Every page but the first gets its title above the scrolling part.
++            LinearLayout framed = Widgets.column(this);
++            if (index != MAIN_PAGE) {
++                framed.addView(Widgets.pageTitle(this, PAGES[index]));
++            }
++            framed.addView(scroll, new LinearLayout.LayoutParams(
++                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
++            pages[index] = framed;
++            content.addView(framed);
+         }
+         root.addView(content,
+                 new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1));
+@@ -347,7 +359,7 @@ public class LauncherActivity extends Activity {
+         accountPage.removeAllViews();
+         for (int index = 0; index < PAGES.length; index++) {
+             pages[index].setVisibility(index == page ? View.VISIBLE : View.GONE);
+-            Widgets.highlight(tabs[index], index == page);
++            Widgets.selectTab(tabs[index], index == page);
+         }
+         if (page == MAIN_PAGE) {
+             refreshMode();
+@@ -369,21 +381,21 @@ public class LauncherActivity extends Activity {
+     private LinearLayout buildMainPage() {
+         LinearLayout page = Widgets.column(this);
+         page.setGravity(Gravity.CENTER_HORIZONTAL);
+-        TextView version = Widgets.text(this, installedCommit.isEmpty()
++        TextView version = Widgets.chip(this, installedCommit.isEmpty()
+                 ? "Terpasang: versi tidak diketahui"
+                 : "Terpasang: " + describe(installedCommit,
+-                        getString(R.string.launcher_upstream_date)), 13, Widgets.MUTED);
+-        version.setGravity(Gravity.CENTER);
+-        Widgets.addWide(page, version);
++                        getString(R.string.launcher_upstream_date)));
++        Widgets.add(page, version);
+ 
+         LinearLayout card = Widgets.card(this);
+         card.setGravity(Gravity.CENTER_HORIZONTAL);
+-        status = Widgets.text(this, "", 18, Widgets.TEXT);
++        status = Widgets.heading(this, "", 20, Widgets.TEXT);
+         status.setGravity(Gravity.CENTER);
+         detail = Widgets.text(this, "", 13, Widgets.MUTED);
+         detail.setGravity(Gravity.CENTER);
+         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+         progress.setMax(1000);
++        Widgets.tint(progress);
+         buttons = Widgets.row(this);
+         buttons.setGravity(Gravity.CENTER);
+         Widgets.addWide(card, status);
+@@ -401,14 +413,17 @@ public class LauncherActivity extends Activity {
+         Widgets.addWide(page, modeCard);
+ 
+         Button play = Widgets.button(this, "▶  MAIN", this::startGame);
+-        play.setTextSize(24);
++        play.setTextSize(22);
++        play.setLetterSpacing(0.08f);
+         Widgets.highlight(play, true);
+-        play.setPadding(dp(60), dp(14), dp(60), dp(14));
++        play.setPadding(dp(64), dp(14), dp(64), dp(14));
++        play.setElevation(dp(6));
+         Widgets.add(page, play);
+ 
+         CheckBox auto = new CheckBox(this);
+         auto.setText("Masuk game otomatis kalau sudah versi terbaru");
+         auto.setTextColor(Widgets.MUTED);
++        Widgets.tint(auto);
+         auto.setChecked(config.autoStart);
+         auto.setOnCheckedChangeListener((view, checked) -> {
+             config.autoStart = checked;
+@@ -538,6 +553,7 @@ public class LauncherActivity extends Activity {
+                 ? "Password tersimpan (isi untuk mengganti)" : "Password",
+                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+         rememberField = new CheckBox(this);
++        Widgets.tint(rememberField);
+         rememberField.setText("Ingat password di HP ini");
+         rememberField.setTextColor(Widgets.MUTED);
+         rememberField.setChecked(accounts.remember());
+@@ -574,6 +590,7 @@ public class LauncherActivity extends Activity {
+         // In landscape the keyboard brings its own full screen box, so what is typed
+         // stays visible (a full screen window is not resized around the keyboard).
+         view.setImeOptions(EditorInfo.IME_ACTION_DONE);
++        Widgets.input(view);
+         Widgets.addWide(parent, view);
+         return view;
+     }
+@@ -643,6 +660,7 @@ public class LauncherActivity extends Activity {
+                 Math.round(config.opacity * 100) + "%");
+         TextView percent = (TextView) look.getChildAt(1);
+         SeekBar bar = new SeekBar(this);
++        Widgets.tint(bar);
+         bar.setMax(80);
+         bar.setProgress(Math.round(config.opacity * 100) - 20);
+         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+@@ -713,7 +731,7 @@ public class LauncherActivity extends Activity {
+ 
+     private LinearLayout choiceCard(String title, String explanation) {
+         LinearLayout card = Widgets.card(this);
+-        Widgets.addWide(card, Widgets.text(this, title, 16, Widgets.TEXT));
++        Widgets.addWide(card, Widgets.heading(this, title, 16, Widgets.TEXT));
+         Widgets.addWide(card, Widgets.text(this, explanation, 12, Widgets.MUTED));
+         return card;
+     }
+@@ -738,7 +756,9 @@ public class LauncherActivity extends Activity {
+         Widgets.addWide(packsPage, intro);
+ 
+         if (packsBusy) {
+-            Widgets.add(packsPage, new ProgressBar(this));
++            ProgressBar busy = new ProgressBar(this);
++            Widgets.tint(busy);
++            Widgets.add(packsPage, busy);
+             return;
+         }
+         List<ResourcePacks.Pack> list;
+@@ -757,6 +777,7 @@ public class LauncherActivity extends Activity {
+             card.setOrientation(LinearLayout.HORIZONTAL);
+             card.setGravity(Gravity.CENTER_VERTICAL);
+             CheckBox enabled = new CheckBox(this);
++            Widgets.tint(enabled);
+             enabled.setText(pack.name);
+             enabled.setTextColor(Widgets.TEXT);
+             enabled.setChecked(pack.enabled);
+diff --git a/android/app/src/main/java/net/veloren/android/Widgets.java b/android/app/src/main/java/net/veloren/android/Widgets.java
+index a0727c9705eac5011107d6423f8fb74da77e6d39..39e12f1481f02b17da6e370dd8cfb56fad812810 100644
+--- a/android/app/src/main/java/net/veloren/android/Widgets.java
++++ b/android/app/src/main/java/net/veloren/android/Widgets.java
+@@ -1,34 +1,63 @@
+ package net.veloren.android;
+ 
+ import android.content.Context;
++import android.content.res.ColorStateList;
+ import android.graphics.Color;
++import android.graphics.Typeface;
++import android.graphics.drawable.Drawable;
+ import android.graphics.drawable.GradientDrawable;
++import android.graphics.drawable.RippleDrawable;
+ import android.view.Gravity;
+ import android.widget.Button;
++import android.widget.CheckBox;
++import android.widget.EditText;
+ import android.widget.LinearLayout;
++import android.widget.ProgressBar;
++import android.widget.SeekBar;
+ import android.widget.TextView;
+ 
+ /** The launcher's look: colours and the few styled views it is made of. */
+ final class Widgets {
+-    static final int BACKGROUND = Color.rgb(15, 19, 27);
+-    static final int SIDEBAR = Color.rgb(22, 28, 39);
+-    static final int CARD = Color.rgb(28, 36, 50);
+-    static final int BUTTON = Color.rgb(48, 59, 79);
+-    static final int ACCENT = Color.rgb(56, 142, 84);
+-    static final int TEXT = Color.WHITE;
+-    static final int MUTED = Color.rgb(160, 172, 190);
++    static final int BACKGROUND = Color.rgb(11, 15, 22);
++    static final int SIDEBAR = Color.rgb(16, 21, 31);
++    static final int CARD = Color.rgb(23, 30, 43);
++    static final int CARD_STROKE = Color.argb(28, 255, 255, 255);
++    static final int BUTTON = Color.rgb(40, 50, 68);
++    static final int ACCENT = Color.rgb(67, 160, 98);
++    static final int ACCENT_DARK = Color.rgb(42, 116, 68);
++    static final int TEXT = Color.rgb(240, 244, 250);
++    static final int MUTED = Color.rgb(146, 160, 182);
++
++    private static final int RIPPLE = Color.argb(48, 255, 255, 255);
++    private static final float RADIUS = 12;
+ 
+     static int dp(Context context, float value) {
+         return Math.round(value * context.getResources().getDisplayMetrics().density);
+     }
+ 
+     static GradientDrawable box(Context context, int color) {
++        return shape(context, color, RADIUS);
++    }
++
++    private static GradientDrawable shape(Context context, int color, float radius) {
+         GradientDrawable shape = new GradientDrawable();
+         shape.setColor(color);
+-        shape.setCornerRadius(dp(context, 8));
++        shape.setCornerRadius(dp(context, radius));
+         return shape;
+     }
+ 
++    /** Wraps {@code content} so that it shows a ripple inside the same rounded corners. */
++    private static Drawable pressable(Context context, Drawable content, float radius) {
++        GradientDrawable mask = new GradientDrawable();
++        mask.setColor(Color.WHITE);
++        mask.setCornerRadius(dp(context, radius));
++        return new RippleDrawable(ColorStateList.valueOf(RIPPLE), content, mask);
++    }
++
++    private static Typeface medium(boolean bold) {
++        return Typeface.create("sans-serif-medium", bold ? Typeface.BOLD : Typeface.NORMAL);
++    }
++
+     static TextView text(Context context, String value, int size, int color) {
+         TextView view = new TextView(context);
+         view.setText(value);
+@@ -37,26 +66,111 @@ final class Widgets {
+         return view;
+     }
+ 
++    /** Like {@link #text} but in the heavier face used for titles and status lines. */
++    static TextView heading(Context context, String value, int size, int color) {
++        TextView view = text(context, value, size, color);
++        view.setTypeface(medium(true));
++        return view;
++    }
++
++    /** The title above a page. */
++    static TextView pageTitle(Context context, String value) {
++        TextView view = heading(context, value, 22, TEXT);
++        view.setPadding(dp(context, 22), dp(context, 16), dp(context, 22), 0);
++        return view;
++    }
++
++    /** A small rounded label, for facts like the installed version. */
++    static TextView chip(Context context, String value) {
++        TextView view = text(context, value, 12, MUTED);
++        view.setGravity(Gravity.CENTER);
++        view.setPadding(dp(context, 14), dp(context, 6), dp(context, 14), dp(context, 6));
++        view.setBackground(shape(context, CARD, 20));
++        return view;
++    }
++
+     static Button button(Context context, String label, Runnable action) {
+         Button view = new Button(context);
+         view.setText(label);
+         view.setAllCaps(false);
+         view.setTextColor(TEXT);
+         view.setTextSize(14);
++        view.setTypeface(medium(false));
+         view.setStateListAnimator(null);
+         view.setMinHeight(0);
+         view.setMinimumHeight(0);
+         view.setMinWidth(0);
+         view.setMinimumWidth(0);
+         view.setGravity(Gravity.CENTER);
+-        view.setPadding(dp(context, 14), dp(context, 9), dp(context, 14), dp(context, 9));
+-        view.setBackground(box(context, BUTTON));
++        view.setPadding(dp(context, 16), dp(context, 10), dp(context, 16), dp(context, 10));
++        view.setBackground(pressable(context, box(context, BUTTON), RADIUS));
+         view.setOnClickListener(ignored -> action.run());
+         return view;
+     }
+ 
+     static void highlight(Button button, boolean selected) {
+-        button.setBackground(box(button.getContext(), selected ? ACCENT : BUTTON));
++        Context context = button.getContext();
++        Drawable fill;
++        if (selected) {
++            GradientDrawable gradient = new GradientDrawable(
++                    GradientDrawable.Orientation.TOP_BOTTOM, new int[] {ACCENT, ACCENT_DARK});
++            gradient.setCornerRadius(dp(context, RADIUS));
++            fill = gradient;
++        } else {
++            fill = box(context, BUTTON);
++        }
++        button.setBackground(pressable(context, fill, RADIUS));
++    }
++
++    /** A page button for the sidebar: left aligned and flat until it is the open page. */
++    static Button tab(Context context, String label, Runnable action) {
++        Button view = button(context, label, action);
++        view.setTextSize(15);
++        view.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
++        view.setPadding(dp(context, 16), dp(context, 12), dp(context, 16), dp(context, 12));
++        selectTab(view, false);
++        return view;
++    }
++
++    static void selectTab(Button view, boolean selected) {
++        Context context = view.getContext();
++        GradientDrawable fill = shape(context, selected
++                ? Color.argb(46, Color.red(ACCENT), Color.green(ACCENT), Color.blue(ACCENT))
++                : Color.TRANSPARENT, 10);
++        if (selected) {
++            fill.setStroke(dp(context, 1),
++                    Color.argb(120, Color.red(ACCENT), Color.green(ACCENT), Color.blue(ACCENT)));
++        }
++        view.setBackground(pressable(context, fill, 10));
++        view.setTextColor(selected ? TEXT : MUTED);
++        view.setTypeface(medium(selected));
++    }
++
++    static void tint(ProgressBar bar) {
++        bar.setProgressTintList(ColorStateList.valueOf(ACCENT));
++        bar.setProgressBackgroundTintList(ColorStateList.valueOf(BUTTON));
++        bar.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
++    }
++
++    static void tint(SeekBar bar) {
++        tint((ProgressBar) bar);
++        bar.setThumbTintList(ColorStateList.valueOf(ACCENT));
++    }
++
++    static void tint(CheckBox box) {
++        box.setButtonTintList(new ColorStateList(
++                new int[][] {{android.R.attr.state_checked}, {}}, new int[] {ACCENT, MUTED}));
++    }
++
++    /** Gives a text field a rounded outline instead of the stock underline. */
++    static void input(EditText view) {
++        Context context = view.getContext();
++        GradientDrawable fill = shape(context, BACKGROUND, 10);
++        fill.setStroke(dp(context, 1), CARD_STROKE);
++        view.setBackground(fill);
++        view.setPadding(dp(context, 14), dp(context, 11), dp(context, 14), dp(context, 11));
++        view.setHighlightColor(Color.argb(90, Color.red(ACCENT), Color.green(ACCENT),
++                Color.blue(ACCENT)));
+     }
+ 
+     static LinearLayout column(Context context) {
+@@ -74,8 +188,10 @@ final class Widgets {
+     /** A rounded panel that groups related settings. */
+     static LinearLayout card(Context context) {
+         LinearLayout view = column(context);
+-        view.setBackground(box(context, CARD));
+-        int padding = dp(context, 14);
++        GradientDrawable fill = shape(context, CARD, 14);
++        fill.setStroke(dp(context, 1), CARD_STROKE);
++        view.setBackground(fill);
++        int padding = dp(context, 16);
+         view.setPadding(padding, padding, padding, padding);
+         return view;
+     }

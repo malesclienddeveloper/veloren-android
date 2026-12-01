@@ -1,0 +1,1523 @@
+diff --git a/android/app/src/main/java/net/veloren/android/Json.java b/android/app/src/main/java/net/veloren/android/Json.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..92987274d6b3a364a4e38854bb1ad81c14fbb2f9
+--- /dev/null
++++ b/android/app/src/main/java/net/veloren/android/Json.java
+@@ -0,0 +1,208 @@
++package net.veloren.android;
++
++import java.util.ArrayList;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * A small JSON reader for the server list, which comes from the internet and is
++ * therefore not trusted: the size and the nesting are limited. Objects become
++ * {@code Map<String, Object>}, arrays {@code List<Object>}, numbers {@code Double}.
++ * Free of Android classes so that it can be tested on its own.
++ */
++final class Json {
++    static final int MAX_LENGTH = 2 * 1024 * 1024;
++    private static final int MAX_DEPTH = 32;
++
++    static final class ParseException extends Exception {
++        private static final long serialVersionUID = 1L;
++
++        ParseException(String message) {
++            super(message);
++        }
++    }
++
++    private final String text;
++    private int position;
++
++    private Json(String text) {
++        this.text = text;
++    }
++
++    static Object parse(String text) throws ParseException {
++        if (text.length() > MAX_LENGTH) {
++            throw new ParseException("Data terlalu besar");
++        }
++        Json json = new Json(text);
++        json.skipSpace();
++        Object value = json.value(0);
++        json.skipSpace();
++        if (json.position != text.length()) {
++            throw new ParseException("Ada sisa data setelah JSON");
++        }
++        return value;
++    }
++
++    private Object value(int depth) throws ParseException {
++        if (depth > MAX_DEPTH) {
++            throw new ParseException("JSON terlalu dalam");
++        }
++        if (position >= text.length()) {
++            throw new ParseException("Data berakhir terlalu cepat");
++        }
++        char c = text.charAt(position);
++        if (c == '{') {
++            return object(depth);
++        } else if (c == '[') {
++            return array(depth);
++        } else if (c == '"') {
++            return string();
++        } else if (text.startsWith("true", position)) {
++            position += 4;
++            return Boolean.TRUE;
++        } else if (text.startsWith("false", position)) {
++            position += 5;
++            return Boolean.FALSE;
++        } else if (text.startsWith("null", position)) {
++            position += 4;
++            return null;
++        }
++        return number();
++    }
++
++    private Map<String, Object> object(int depth) throws ParseException {
++        Map<String, Object> map = new LinkedHashMap<>();
++        position++;
++        skipSpace();
++        if (peek() == '}') {
++            position++;
++            return map;
++        }
++        while (true) {
++            skipSpace();
++            if (peek() != '"') {
++                throw new ParseException("Nama field harus berupa teks");
++            }
++            String key = string();
++            skipSpace();
++            expect(':');
++            skipSpace();
++            map.put(key, value(depth + 1));
++            skipSpace();
++            char c = next();
++            if (c == '}') {
++                return map;
++            } else if (c != ',') {
++                throw new ParseException("Tanda , atau } diperlukan");
++            }
++        }
++    }
++
++    private List<Object> array(int depth) throws ParseException {
++        List<Object> list = new ArrayList<>();
++        position++;
++        skipSpace();
++        if (peek() == ']') {
++            position++;
++            return list;
++        }
++        while (true) {
++            skipSpace();
++            list.add(value(depth + 1));
++            skipSpace();
++            char c = next();
++            if (c == ']') {
++                return list;
++            } else if (c != ',') {
++                throw new ParseException("Tanda , atau ] diperlukan");
++            }
++        }
++    }
++
++    private String string() throws ParseException {
++        position++;
++        StringBuilder out = new StringBuilder();
++        while (true) {
++            if (position >= text.length()) {
++                throw new ParseException("Teks tidak ditutup");
++            }
++            char c = text.charAt(position++);
++            if (c == '"') {
++                return out.toString();
++            } else if (c < 0x20) {
++                throw new ParseException("Karakter kontrol di dalam teks");
++            } else if (c != '\\') {
++                out.append(c);
++                continue;
++            }
++            if (position >= text.length()) {
++                throw new ParseException("Teks tidak ditutup");
++            }
++            char escape = text.charAt(position++);
++            switch (escape) {
++                case '"': out.append('"'); break;
++                case '\\': out.append('\\'); break;
++                case '/': out.append('/'); break;
++                case 'b': out.append('\b'); break;
++                case 'f': out.append('\f'); break;
++                case 'n': out.append('\n'); break;
++                case 'r': out.append('\r'); break;
++                case 't': out.append('\t'); break;
++                case 'u':
++                    if (position + 4 > text.length()) {
++                        throw new ParseException("Urutan \\u tidak lengkap");
++                    }
++                    try {
++                        out.append((char) Integer.parseInt(text.substring(position, position + 4), 16));
++                    } catch (NumberFormatException e) {
++                        throw new ParseException("Urutan \\u tidak valid");
++                    }
++                    position += 4;
++                    break;
++                default:
++                    throw new ParseException("Escape tidak dikenal");
++            }
++        }
++    }
++
++    private Double number() throws ParseException {
++        int start = position;
++        while (position < text.length() && "+-0123456789.eE".indexOf(text.charAt(position)) >= 0) {
++            position++;
++        }
++        if (start == position) {
++            throw new ParseException("Nilai tidak dikenal");
++        }
++        try {
++            return Double.valueOf(text.substring(start, position));
++        } catch (NumberFormatException e) {
++            throw new ParseException("Angka tidak valid");
++        }
++    }
++
++    private void skipSpace() {
++        while (position < text.length() && " \t\r\n".indexOf(text.charAt(position)) >= 0) {
++            position++;
++        }
++    }
++
++    private char peek() throws ParseException {
++        if (position >= text.length()) {
++            throw new ParseException("Data berakhir terlalu cepat");
++        }
++        return text.charAt(position);
++    }
++
++    private char next() throws ParseException {
++        char c = peek();
++        position++;
++        return c;
++    }
++
++    private void expect(char c) throws ParseException {
++        if (next() != c) {
++            throw new ParseException("Tanda " + c + " diperlukan");
++        }
++    }
++}
+diff --git a/android/app/src/main/java/net/veloren/android/LauncherActivity.java b/android/app/src/main/java/net/veloren/android/LauncherActivity.java
+index b90053418112cdc52f00590a46cd49640b4794c9..050d035c5095442053192c9bbf0de5b4a78da1ee 100644
+--- a/android/app/src/main/java/net/veloren/android/LauncherActivity.java
++++ b/android/app/src/main/java/net/veloren/android/LauncherActivity.java
+@@ -74,12 +74,15 @@ public class LauncherActivity extends Activity {
+     private static final long SPARE_BYTES = 200L * 1024 * 1024;
+     private static final int PICK_PACK = 1;
+     private static final String[] PAGES =
+-            {"Main", "Akun", "Kontrol", "Resource Pack", "Grafis"};
++            {"Main", "Akun", "Kontrol", "Resource Pack", "Grafis", "Shader", "Server"};
+     private static final int MAIN_PAGE = 0;
+     private static final int ACCOUNT_PAGE = 1;
+     private static final int CONTROLS_PAGE = 2;
+     private static final int PACKS_PAGE = 3;
+     private static final int GRAPHICS_PAGE = 4;
++    private static final int SHADER_PAGE = 5;
++    private static final int SERVER_PAGE = 6;
++    private static final long PING_MEASURING = -2;
+ 
+     private final Handler handler = new Handler(Looper.getMainLooper());
+     private TextView status;
+@@ -124,6 +127,24 @@ public class LauncherActivity extends Activity {
+     private LinearLayout controlsPage;
+     private LinearLayout packsPage;
+     private LinearLayout graphicsPage;
++    private LinearLayout shaderPage;
++    private LinearLayout serverPage;
++    private ServerList servers;
++    /** Last ping of each server by address: milliseconds, or one of the Ping constants. */
++    private final java.util.Map<String, Long> pings = new java.util.HashMap<>();
++    private final java.util.Map<String, TextView> pingViews = new java.util.HashMap<>();
++    /** The servers Veloren's server browser lists, once the player has loaded them. */
++    private java.util.List<ServerBrowser.Entry> browsed = new java.util.ArrayList<>();
++    private String browseStatus = "";
++    /** What the query told about each browsed server, by address. */
++    private final java.util.Map<String, String> browseInfo = new java.util.HashMap<>();
++    private final java.util.Map<String, TextView> browseViews = new java.util.HashMap<>();
++    private final java.util.concurrent.ExecutorService queryPool =
++            java.util.concurrent.Executors.newFixedThreadPool(6, task -> {
++                Thread thread = new Thread(task, "server-query");
++                thread.setDaemon(true);
++                return thread;
++            });
+ 
+     @Override
+     protected void onCreate(Bundle savedInstanceState) {
+@@ -148,6 +169,7 @@ public class LauncherActivity extends Activity {
+         config = LauncherConfig.load(launcherDirectory);
+         saveConfig();
+         packs = new ResourcePacks(launcherDirectory);
++        servers = ServerList.load(launcherDirectory);
+         buildLayout();
+         showPage(0);
+         // Before the update check, which may start the game by itself.
+@@ -186,6 +208,7 @@ public class LauncherActivity extends Activity {
+     protected void onDestroy() {
+         generation++;
+         handler.removeCallbacksAndMessages(null);
++        queryPool.shutdownNow();
+         super.onDestroy();
+     }
+ 
+@@ -298,9 +321,11 @@ public class LauncherActivity extends Activity {
+         controlsPage = Widgets.column(this);
+         packsPage = Widgets.column(this);
+         graphicsPage = Widgets.column(this);
++        shaderPage = Widgets.column(this);
++        serverPage = Widgets.column(this);
+         LinearLayout mainPage = buildMainPage();
+-        LinearLayout[] columns =
+-                {mainPage, accountPage, controlsPage, packsPage, graphicsPage};
++        LinearLayout[] columns = {mainPage, accountPage, controlsPage, packsPage,
++                graphicsPage, shaderPage, serverPage};
+         for (int index = 0; index < columns.length; index++) {
+             columns[index].setPadding(dp(18), dp(14), dp(18), dp(14));
+             ScrollView scroll = new ScrollView(this);
+@@ -334,6 +359,10 @@ public class LauncherActivity extends Activity {
+             refreshPacks();
+         } else if (page == GRAPHICS_PAGE) {
+             refreshGraphics();
++        } else if (page == SHADER_PAGE) {
++            refreshShader();
++        } else if (page == SERVER_PAGE) {
++            refreshServers(true);
+         }
+     }
+ 
+@@ -914,7 +943,9 @@ public class LauncherActivity extends Activity {
+         Widgets.addWide(graphicsPage, frames);
+ 
+         LinearLayout shadow = choiceCard("Bayangan",
+-                "Matikan kalau gambar terlihat rusak atau lambat.");
++                config.shaderRevision != 0
++                        ? "Sekarang diatur di halaman Shader; pilihan di sini tidak berlaku."
++                        : "Matikan kalau gambar terlihat rusak atau lambat.");
+         LinearLayout shadowRow = Widgets.row(this);
+         choice(shadowRow, "Nyala", ours && config.shadows, () -> {
+             config.shadows = true;
+@@ -934,6 +965,316 @@ public class LauncherActivity extends Activity {
+         refreshGraphics();
+     }
+ 
++    // Shader page: the lighting, reflection and shadow variants the game already has.
++
++    private void refreshShader() {
++        shaderPage.removeAllViews();
++        boolean ours = config.shaderRevision != 0;
++        LinearLayout presets = choiceCard("Paket shader", ours
++                ? "Diterapkan saat game dibuka berikutnya. Yang diubah di dalam game "
++                        + "sesudahnya tetap dipakai."
++                : "Sekarang mengikuti pengaturan di dalam game. Pilih paket untuk mengubahnya.");
++        LinearLayout presetRow = Widgets.row(this);
++        shaderPreset(presetRow, "Ringan", "lambertian", "low", "none");
++        shaderPreset(presetRow, "Seimbang", "blinnphong", "medium", "cheap");
++        shaderPreset(presetRow, "Cantik", "ashikhmin", "high", "map");
++        choice(presetRow, "Ikuti game", !ours, () -> {
++            config.shaderRevision = 0;
++            saveConfig();
++            refreshShader();
++            toast("Launcher tidak mengubah shader lagi. Nilai terakhir tetap "
++                    + "sampai Anda mengubahnya di dalam game.");
++        });
++        Widgets.add(presets, presetRow);
++        Widgets.addWide(shaderPage, presets);
++
++        LinearLayout light = choiceCard("Cahaya",
++                "Ringan: hanya cahaya dasar, paling hemat. Sedang: ditambah kilau. "
++                        + "Lengkap: kilau paling halus, paling berat.");
++        LinearLayout lightRow = Widgets.row(this);
++        shaderChoice(lightRow, "Ringan", ours && config.shaderLighting.equals("lambertian"),
++                () -> config.shaderLighting = "lambertian");
++        shaderChoice(lightRow, "Sedang", ours && config.shaderLighting.equals("blinnphong"),
++                () -> config.shaderLighting = "blinnphong");
++        shaderChoice(lightRow, "Lengkap", ours && config.shaderLighting.equals("ashikhmin"),
++                () -> config.shaderLighting = "ashikhmin");
++        Widgets.add(light, lightRow);
++        Widgets.addWide(shaderPage, light);
++
++        LinearLayout reflection = choiceCard("Pantulan",
++                "Rendah: hampir tanpa pantulan air. Sedang dan Tinggi memantulkan "
++                        + "sekitarnya; Tinggi paling berat.");
++        LinearLayout reflectionRow = Widgets.row(this);
++        shaderChoice(reflectionRow, "Rendah", ours && config.shaderReflection.equals("low"),
++                () -> config.shaderReflection = "low");
++        shaderChoice(reflectionRow, "Sedang", ours && config.shaderReflection.equals("medium"),
++                () -> config.shaderReflection = "medium");
++        shaderChoice(reflectionRow, "Tinggi", ours && config.shaderReflection.equals("high"),
++                () -> config.shaderReflection = "high");
++        Widgets.add(reflection, reflectionRow);
++        Widgets.addWide(shaderPage, reflection);
++
++        LinearLayout shadow = choiceCard("Bayangan",
++                "Mati: tanpa bayangan, paling hemat. Titik: lingkaran di bawah karakter. "
++                        + "Peta: bayangan sungguhan, paling berat. Pilihan ini menggantikan "
++                        + "Bayangan di halaman Grafis.");
++        LinearLayout shadowRow = Widgets.row(this);
++        shaderChoice(shadowRow, "Mati", ours && config.shaderShadow.equals("none"),
++                () -> config.shaderShadow = "none");
++        shaderChoice(shadowRow, "Titik", ours && config.shaderShadow.equals("cheap"),
++                () -> config.shaderShadow = "cheap");
++        shaderChoice(shadowRow, "Peta", ours && config.shaderShadow.equals("map"),
++                () -> config.shaderShadow = "map");
++        Widgets.add(shadow, shadowRow);
++        Widgets.addWide(shaderPage, shadow);
++    }
++
++    private void shaderPreset(LinearLayout row, String label, String lighting,
++            String reflection, String shadow) {
++        boolean selected = config.shaderRevision != 0
++                && config.shaderLighting.equals(lighting)
++                && config.shaderReflection.equals(reflection)
++                && config.shaderShadow.equals(shadow);
++        choice(row, label, selected, () -> {
++            config.shaderLighting = lighting;
++            config.shaderReflection = reflection;
++            config.shaderShadow = shadow;
++            config.shaderRevision = System.currentTimeMillis();
++            saveConfig();
++            refreshShader();
++        });
++    }
++
++    /** Runs {@code change}, then makes the game apply the shader choices once more. */
++    private void shaderChoice(LinearLayout row, String label, boolean selected,
++            Runnable change) {
++        choice(row, label, selected, () -> {
++            change.run();
++            config.shaderRevision = System.currentTimeMillis();
++            saveConfig();
++            refreshShader();
++        });
++    }
++
++    // Server page
++
++    private void refreshServers(boolean measure) {
++        serverPage.removeAllViews();
++        pingViews.clear();
++        browseViews.clear();
++        LinearLayout intro = choiceCard("Daftar server",
++                "Pilih server, lalu tekan Main. Ping adalah waktu menyambung ke port server "
++                        + "(bawaan " + ServerList.DEFAULT_PORT + "). \"Tidak ada respons\" "
++                        + "berarti server mati atau tidak menerima sambungan itu.");
++        Widgets.addWide(serverPage, intro);
++        for (ServerList.Entry entry : servers.all()) {
++            addServerCard(entry);
++        }
++
++        LinearLayout community = choiceCard("Server komunitas",
++                "Daftar yang sama dengan Airshipper, dari server daftar Veloren. Jumlah "
++                        + "pemain dan ping diambil dari port query tiap server."
++                        + (browseStatus.isEmpty() ? "" : "\n" + browseStatus));
++        Widgets.add(community, Widgets.button(this, "Muat daftar", () -> loadBrowser()));
++        Widgets.addWide(serverPage, community);
++        for (ServerBrowser.Entry entry : browsed) {
++            addBrowsedCard(entry);
++        }
++
++        LinearLayout add = choiceCard("Tambah server",
++                "Nama dan alamat, misalnya contoh.net atau 1.2.3.4:14004.");
++        EditText nameField = field(add, "Nama", InputType.TYPE_CLASS_TEXT);
++        EditText addressField = field(add, "Alamat",
++                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
++        LinearLayout row = Widgets.row(this);
++        Widgets.add(row, Widgets.button(this, "Tambah", () -> {
++            String problem = servers.add(nameField.getText().toString(),
++                    addressField.getText().toString());
++            if (problem != null) {
++                toast(problem);
++                return;
++            }
++            try {
++                servers.save(launcherDirectory);
++            } catch (IOException e) {
++                toast("Daftar server tidak bisa disimpan: " + e.getMessage());
++            }
++            refreshServers(true);
++        }));
++        Widgets.add(row, Widgets.button(this, "Ukur ulang ping", () -> measurePings()));
++        Widgets.add(add, row);
++        Widgets.addWide(serverPage, add);
++
++        if (measure) {
++            measurePings();
++        }
++    }
++
++    private void addServerCard(ServerList.Entry entry) {
++        boolean chosen = entry.address.equalsIgnoreCase(config.server);
++        LinearLayout card = Widgets.card(this);
++        Widgets.addWide(card, Widgets.text(this,
++                entry.name + (chosen ? "  (dipilih)" : ""), 16, Widgets.TEXT));
++        Widgets.addWide(card, Widgets.text(this, entry.address, 12, Widgets.MUTED));
++        TextView ping = Widgets.text(this, pingLabel(entry.address), 14, Widgets.TEXT);
++        pingViews.put(entry.address, ping);
++        Widgets.addWide(card, ping);
++        LinearLayout row = Widgets.row(this);
++        choice(row, chosen ? "Dipilih" : "Pilih", chosen,
++                () -> chooseServer(entry.address));
++        if (!entry.isOfficial()) {
++            Widgets.add(row, Widgets.button(this, "Hapus", () -> {
++                servers.remove(entry.address);
++                pings.remove(entry.address);
++                try {
++                    servers.save(launcherDirectory);
++                } catch (IOException e) {
++                    toast("Daftar server tidak bisa disimpan: " + e.getMessage());
++                }
++                refreshServers(false);
++            }));
++        }
++        Widgets.add(card, row);
++        Widgets.addWide(serverPage, card);
++    }
++
++    private void chooseServer(String address) {
++        config.server = address;
++        if (!LauncherConfig.PLAY_MULTIPLAYER.equals(config.playMode)) {
++            config.playMode = LauncherConfig.PLAY_MULTIPLAYER;
++            toast("Mode di halaman Main diubah ke Multiplayer.");
++        }
++        saveConfig();
++        refreshServers(false);
++    }
++
++    private void addBrowsedCard(ServerBrowser.Entry entry) {
++        String address = entry.address();
++        boolean chosen = address.equalsIgnoreCase(config.server);
++        LinearLayout card = Widgets.card(this);
++        String title = entry.name + (entry.official ? "  [resmi]" : "")
++                + (entry.location.isEmpty() ? "" : "  " + entry.location)
++                + (chosen ? "  (dipilih)" : "");
++        Widgets.addWide(card, Widgets.text(this, title, 16, Widgets.TEXT));
++        Widgets.addWide(card, Widgets.text(this, address, 12, Widgets.MUTED));
++        if (!entry.description.isEmpty()) {
++            Widgets.addWide(card, Widgets.text(this, entry.description, 12, Widgets.MUTED));
++        }
++        if (entry.customAuth()) {
++            Widgets.addWide(card, Widgets.text(this,
++                    "Memakai auth server lain; login dengan akun Veloren biasa bisa gagal.",
++                    12, Widgets.MUTED));
++        }
++        String known = browseInfo.get(address);
++        TextView info = Widgets.text(this, known != null ? known : "Info: mengukur...",
++                14, Widgets.TEXT);
++        browseViews.put(address, info);
++        Widgets.addWide(card, info);
++        LinearLayout row = Widgets.row(this);
++        choice(row, chosen ? "Dipilih" : "Pilih", chosen, () -> chooseServer(address));
++        Widgets.add(row, Widgets.button(this, "Simpan", () -> {
++            String name = entry.name.length() > 32 ? entry.name.substring(0, 32) : entry.name;
++            String problem = servers.add(name, address);
++            if (problem != null) {
++                toast(problem);
++                return;
++            }
++            try {
++                servers.save(launcherDirectory);
++            } catch (IOException e) {
++                toast("Daftar server tidak bisa disimpan: " + e.getMessage());
++            }
++            refreshServers(false);
++        }));
++        Widgets.add(card, row);
++        Widgets.addWide(serverPage, card);
++    }
++
++    /** Downloads the server browser's list in the background. */
++    private void loadBrowser() {
++        browseStatus = "Memuat daftar...";
++        refreshServers(false);
++        new Thread(() -> {
++            try {
++                java.util.List<ServerBrowser.Entry> list = ServerBrowser.parse(ServerBrowser.fetch());
++                handler.post(() -> {
++                    browsed = list;
++                    browseInfo.clear();
++                    browseStatus = list.size() + " server.";
++                    refreshServers(false);
++                    queryBrowsed();
++                });
++            } catch (IOException | Json.ParseException e) {
++                handler.post(() -> {
++                    browseStatus = "Gagal memuat daftar: " + e.getMessage();
++                    refreshServers(false);
++                });
++            }
++        }, "server-list").start();
++    }
++
++    /** Asks every listed server for its players and ping, a few at a time. */
++    private void queryBrowsed() {
++        for (ServerBrowser.Entry entry : browsed) {
++            final String address = entry.address();
++            queryPool.execute(() -> {
++                String label;
++                try {
++                    if (entry.queryPort == 0) {
++                        throw new IOException("no query port");
++                    }
++                    ServerQuery.Info info = ServerQuery.query(entry.host, entry.queryPort);
++                    label = info.players + "/" + info.capacity + " pemain  |  ping "
++                            + info.pingMillis + " ms";
++                } catch (IOException e) {
++                    // No query answer: fall back to the time of a plain connection.
++                    long millis = Ping.measure(address);
++                    label = millis == Ping.UNREACHABLE ? "Tidak ada respons"
++                            : "Ping TCP " + millis + " ms (jumlah pemain tidak diketahui)";
++                }
++                final String text = label;
++                handler.post(() -> {
++                    browseInfo.put(address, text);
++                    TextView view = browseViews.get(address);
++                    if (view != null) {
++                        view.setText(text);
++                    }
++                });
++            });
++        }
++    }
++
++    private String pingLabel(String address) {
++        Long ping = pings.get(address);
++        if (ping == null) {
++            return "Ping: belum diukur";
++        } else if (ping == PING_MEASURING) {
++            return "Ping: mengukur...";
++        } else if (ping == Ping.UNREACHABLE) {
++            return "Ping: tidak ada respons";
++        }
++        return "Ping: " + ping + " ms";
++    }
++
++    /** Measures every server at once, in the background. */
++    private void measurePings() {
++        for (ServerList.Entry entry : servers.all()) {
++            final String address = entry.address;
++            pings.put(address, PING_MEASURING);
++            TextView view = pingViews.get(address);
++            if (view != null) {
++                view.setText(pingLabel(address));
++            }
++            Ping.measureAsync(address, (done, millis) -> handler.post(() -> {
++                pings.put(done, millis);
++                TextView label = pingViews.get(done);
++                if (label != null) {
++                    label.setText(pingLabel(done));
++                }
++            }));
++        }
++    }
++
+     private void renderMode(LinearLayout row, String label, String mode) {
+         choice(row, label, config.renderMode.equals(mode), () -> {
+             if (config.renderMode.equals(mode)) {
+diff --git a/android/app/src/main/java/net/veloren/android/LauncherConfig.java b/android/app/src/main/java/net/veloren/android/LauncherConfig.java
+index ed2a3fabe16ce1ec4a0e98a484d2339ab48cd06b..644bd08b3b3a516298710a1139f7590877658133 100644
+--- a/android/app/src/main/java/net/veloren/android/LauncherConfig.java
++++ b/android/app/src/main/java/net/veloren/android/LauncherConfig.java
+@@ -149,6 +149,15 @@ final class LauncherConfig {
+     /** "original", "brick" or "pixel". */
+     String blockStyle = "original";
+ 
++    /** 0 leaves lighting, reflection and shadows as the game has them. */
++    long shaderRevision;
++    /** "lambertian", "blinnphong" or "ashikhmin": the game's built-in lighting shaders. */
++    String shaderLighting = "lambertian";
++    /** "low", "medium" or "high". */
++    String shaderReflection = "low";
++    /** "none" (no shadows), "cheap" (circles under figures) or "map" (shadow map). */
++    String shaderShadow = "cheap";
++
+     /** 0 leaves the render mode as the game has it. */
+     long renderRevision;
+     /** "default" (Veloren's own look) or "minecraft" (pixel blocks, flat clouds). */
+@@ -251,6 +260,12 @@ final class LauncherConfig {
+             line(text, "render.revision", String.valueOf(renderRevision));
+             line(text, "render.mode", renderMode);
+         }
++        if (shaderRevision != 0) {
++            line(text, "shader.revision", String.valueOf(shaderRevision));
++            line(text, "shader.lighting", shaderLighting);
++            line(text, "shader.reflection", shaderReflection);
++            line(text, "shader.shadow", shaderShadow);
++        }
+         return text.toString();
+     }
+ 
+@@ -324,6 +339,24 @@ final class LauncherConfig {
+                             config.blockStyle = value;
+                         }
+                         break;
++                    case "shader.revision":
++                        config.shaderRevision = Long.parseLong(value);
++                        break;
++                    case "shader.lighting":
++                        if (value.matches("lambertian|blinnphong|ashikhmin")) {
++                            config.shaderLighting = value;
++                        }
++                        break;
++                    case "shader.reflection":
++                        if (value.matches("low|medium|high")) {
++                            config.shaderReflection = value;
++                        }
++                        break;
++                    case "shader.shadow":
++                        if (value.matches("none|cheap|map")) {
++                            config.shaderShadow = value;
++                        }
++                        break;
+                     case "render.revision":
+                         config.renderRevision = Long.parseLong(value);
+                         break;
+diff --git a/android/app/src/main/java/net/veloren/android/Ping.java b/android/app/src/main/java/net/veloren/android/Ping.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..a18aa294835ba44c4870d3d3503e02a91368d724
+--- /dev/null
++++ b/android/app/src/main/java/net/veloren/android/Ping.java
+@@ -0,0 +1,67 @@
++package net.veloren.android;
++
++import java.io.IOException;
++import java.net.InetAddress;
++import java.net.InetSocketAddress;
++import java.net.Socket;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++
++/**
++ * How long it takes to open a connection to a game server. This is the time of the TCP
++ * handshake to the server's port, which is what a player feels as the delay to the server,
++ * and needs nothing from the game itself. Free of Android classes so that it can be tested
++ * on its own.
++ */
++final class Ping {
++    static final long UNREACHABLE = -1;
++    static final int ATTEMPTS = 3;
++    static final int TIMEOUT_MS = 3000;
++
++    interface Listener {
++        /** Called from a background thread; {@code millis} is {@link #UNREACHABLE} on failure. */
++        void done(String address, long millis);
++    }
++
++    /** Blocks for at most a few seconds. Never call it from the main thread. */
++    static long measure(String address) {
++        return measure(address, TIMEOUT_MS);
++    }
++
++    static long measure(String address, int timeoutMillis) {
++        InetAddress ip;
++        try {
++            ip = InetAddress.getByName(ServerList.hostOf(address));
++        } catch (IOException | RuntimeException e) {
++            return UNREACHABLE;
++        }
++        int port = ServerList.portOf(address);
++        List<Long> times = new ArrayList<>();
++        for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
++            try (Socket socket = new Socket()) {
++                long start = System.nanoTime();
++                socket.connect(new InetSocketAddress(ip, port), timeoutMillis);
++                times.add(Math.max(1, (System.nanoTime() - start) / 1_000_000));
++            } catch (IOException | RuntimeException e) {
++                // A server that does not answer once will not answer three times as
++                // fast; do not make the player wait for all of them.
++                break;
++            }
++        }
++        if (times.isEmpty()) {
++            return UNREACHABLE;
++        }
++        Collections.sort(times);
++        return times.get((times.size() - 1) / 2);
++    }
++
++    static void measureAsync(final String address, final Listener listener) {
++        Thread thread = new Thread(() -> listener.done(address, measure(address)), "ping");
++        thread.setDaemon(true);
++        thread.start();
++    }
++
++    private Ping() {
++    }
++}
+diff --git a/android/app/src/main/java/net/veloren/android/ServerBrowser.java b/android/app/src/main/java/net/veloren/android/ServerBrowser.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..6a24e7f794f3cb3309fd07d25174dd88f0da8bdc
+--- /dev/null
++++ b/android/app/src/main/java/net/veloren/android/ServerBrowser.java
+@@ -0,0 +1,159 @@
++package net.veloren.android;
++
++import java.io.ByteArrayOutputStream;
++import java.io.IOException;
++import java.io.InputStream;
++import java.net.HttpURLConnection;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * The list of servers that Veloren's own server browser publishes, the one Airshipper
++ * shows. The format is the {@code veloren-serverbrowser-api} v1 format. Everything in it
++ * comes from the internet, so every entry is checked before it is shown. Free of Android
++ * classes so that it can be tested on its own.
++ */
++final class ServerBrowser {
++    static final String URL = "https://serverlist.veloren.net/v1/servers";
++    static final String OFFICIAL_AUTH = "https://auth.veloren.net";
++    static final int MAX_SERVERS = 100;
++
++    static final class Entry {
++        final String name;
++        final String host;
++        final int port;
++        /** 0 when the server does not accept information queries. */
++        final int queryPort;
++        final String description;
++        final String location;
++        final String authServer;
++        final boolean official;
++
++        Entry(String name, String host, int port, int queryPort, String description,
++                String location, String authServer, boolean official) {
++            this.name = name;
++            this.host = host;
++            this.port = port;
++            this.queryPort = queryPort;
++            this.description = description;
++            this.location = location;
++            this.authServer = authServer;
++            this.official = official;
++        }
++
++        /** What the launcher passes to the game as the server address. */
++        String address() {
++            String shown = host.indexOf(':') >= 0 ? "[" + host + "]" : host;
++            return port == ServerList.DEFAULT_PORT ? shown : shown + ":" + port;
++        }
++
++        /** Whether the server uses another auth server than the official one. */
++        boolean customAuth() {
++            return !authServer.isEmpty() && !authServer.equals(OFFICIAL_AUTH);
++        }
++    }
++
++    /** Downloads the list. Blocks for a few seconds; never call it from the main thread. */
++    static String fetch() throws IOException {
++        HttpURLConnection connection = (HttpURLConnection) java.net.URI.create(URL).toURL().openConnection();
++        connection.setConnectTimeout(8000);
++        connection.setReadTimeout(8000);
++        connection.setRequestProperty("Accept", "application/json");
++        connection.setRequestProperty("User-Agent", "VelorenAndroidLauncher");
++        try {
++            if (connection.getResponseCode() != 200) {
++                throw new IOException("Server daftar menjawab " + connection.getResponseCode());
++            }
++            try (InputStream in = connection.getInputStream()) {
++                ByteArrayOutputStream out = new ByteArrayOutputStream();
++                byte[] buffer = new byte[8192];
++                int read;
++                while ((read = in.read(buffer)) > 0) {
++                    out.write(buffer, 0, read);
++                    if (out.size() > Json.MAX_LENGTH) {
++                        throw new IOException("Daftar terlalu besar");
++                    }
++                }
++                return new String(out.toByteArray(), StandardCharsets.UTF_8);
++            }
++        } finally {
++            connection.disconnect();
++        }
++    }
++
++    /** Entries that cannot be used are skipped; a bad list as a whole is an error. */
++    @SuppressWarnings("unchecked")
++    static List<Entry> parse(String json) throws Json.ParseException {
++        Object root = Json.parse(json);
++        if (!(root instanceof Map) || !(((Map<String, Object>) root).get("servers") instanceof List)) {
++            throw new Json.ParseException("Bentuk daftar tidak dikenal");
++        }
++        List<Entry> entries = new ArrayList<>();
++        for (Object item : (List<Object>) ((Map<String, Object>) root).get("servers")) {
++            if (entries.size() >= MAX_SERVERS) {
++                break;
++            }
++            if (!(item instanceof Map)) {
++                continue;
++            }
++            Map<String, Object> server = (Map<String, Object>) item;
++            String name = clean(text(server, "name"), 40);
++            String host = text(server, "address").trim();
++            if (host.startsWith("[") && host.endsWith("]")) {
++                host = host.substring(1, host.length() - 1);
++            }
++            // The list gives the host without a port. A bare IPv6 address is fine, but
++            // the check wants it in brackets.
++            String candidate = host.indexOf(':') >= 0 ? "[" + host + "]" : host;
++            int port = number(server, "port", ServerList.DEFAULT_PORT);
++            if (name.isEmpty() || host.isEmpty() || ServerList.checkAddress(candidate) != null
++                    || port < 1 || port > 65535) {
++                continue;
++            }
++            int queryPort = number(server, "query_port", 0);
++            if (queryPort < 1 || queryPort > 65535) {
++                queryPort = 0;
++            }
++            entries.add(new Entry(name, host, port, queryPort,
++                    clean(text(server, "description"), 160),
++                    clean(text(server, "location"), 2).toUpperCase(),
++                    text(server, "auth_server").trim(),
++                    Boolean.TRUE.equals(server.get("official"))));
++        }
++        entries.sort((a, b) -> a.official != b.official ? (a.official ? -1 : 1)
++                : a.name.compareToIgnoreCase(b.name));
++        return entries;
++    }
++
++    private static String text(Map<String, Object> map, String key) {
++        Object value = map.get(key);
++        return value instanceof String ? (String) value : "";
++    }
++
++    private static int number(Map<String, Object> map, String key, int fallback) {
++        Object value = map.get(key);
++        if (value instanceof Double) {
++            double number = (Double) value;
++            if (number == Math.rint(number) && number >= 0 && number <= 65535) {
++                return (int) number;
++            }
++            return -1;
++        }
++        return fallback;
++    }
++
++    /** One short line of plain text: no control characters, bounded length. */
++    static String clean(String text, int maxLength) {
++        StringBuilder out = new StringBuilder();
++        for (int index = 0; index < text.length() && out.length() < maxLength; index++) {
++            char c = text.charAt(index);
++            out.append(c < 0x20 || c == 0x7f ? ' ' : c);
++        }
++        return out.toString().trim();
++    }
++
++    private ServerBrowser() {
++    }
++}
+diff --git a/android/app/src/main/java/net/veloren/android/ServerList.java b/android/app/src/main/java/net/veloren/android/ServerList.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..f65e4929c02186fbdb2093ad56a4ec18238b4d09
+--- /dev/null
++++ b/android/app/src/main/java/net/veloren/android/ServerList.java
+@@ -0,0 +1,214 @@
++package net.veloren.android;
++
++import java.io.File;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.regex.Pattern;
++
++/**
++ * The servers the player can pick in the launcher. The official server is always first
++ * and cannot be removed. The others are kept in {@code servers.txt}, one
++ * {@code name|address} per line. Free of Android classes so that it can be tested on its
++ * own.
++ */
++final class ServerList {
++    static final String OFFICIAL_NAME = "Veloren (resmi)";
++    static final String OFFICIAL_ADDRESS = "server.veloren.net";
++    /** The port the game connects to when the address names none. */
++    static final int DEFAULT_PORT = 14004;
++    static final int MAX_CUSTOM = 30;
++    private static final String FILE = "servers.txt";
++    private static final Pattern HOST =
++            Pattern.compile("[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?");
++    private static final Pattern IPV6 = Pattern.compile("\\[[0-9A-Fa-f:.]+\\]");
++
++    static final class Entry {
++        final String name;
++        final String address;
++
++        Entry(String name, String address) {
++            this.name = name;
++            this.address = address;
++        }
++
++        boolean isOfficial() {
++            return address.equalsIgnoreCase(OFFICIAL_ADDRESS);
++        }
++    }
++
++    private final List<Entry> custom = new ArrayList<>();
++
++    /** The official server first, then the ones the player added. */
++    List<Entry> all() {
++        List<Entry> all = new ArrayList<>();
++        all.add(new Entry(OFFICIAL_NAME, OFFICIAL_ADDRESS));
++        all.addAll(custom);
++        return all;
++    }
++
++    /** Returns null if the server was added, otherwise what the player should be told. */
++    String add(String name, String address) {
++        name = name.trim();
++        address = address.trim();
++        String problem = check(name, address);
++        if (problem != null) {
++            return problem;
++        }
++        if (custom.size() >= MAX_CUSTOM) {
++            return "Daftar penuh (maksimal " + MAX_CUSTOM + " server).";
++        }
++        if (contains(address)) {
++            return "Server dengan alamat itu sudah ada.";
++        }
++        custom.add(new Entry(name, address));
++        return null;
++    }
++
++    void remove(String address) {
++        for (int index = 0; index < custom.size(); index++) {
++            if (custom.get(index).address.equalsIgnoreCase(address)) {
++                custom.remove(index);
++                return;
++            }
++        }
++    }
++
++    private boolean contains(String address) {
++        if (address.equalsIgnoreCase(OFFICIAL_ADDRESS)) {
++            return true;
++        }
++        for (Entry entry : custom) {
++            if (entry.address.equalsIgnoreCase(address)) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    String serialize() {
++        StringBuilder text = new StringBuilder();
++        for (Entry entry : custom) {
++            text.append(entry.name).append('|').append(entry.address).append('\n');
++        }
++        return text.toString();
++    }
++
++    /** Lines that cannot be understood are skipped, so a damaged file never blocks the list. */
++    static ServerList parse(String text) {
++        ServerList list = new ServerList();
++        for (String line : text.split("\n")) {
++            int bar = line.indexOf('|');
++            if (bar < 0) {
++                continue;
++            }
++            list.add(line.substring(0, bar), line.substring(bar + 1));
++        }
++        return list;
++    }
++
++    static ServerList load(File directory) {
++        File file = new File(directory, FILE);
++        if (!file.exists()) {
++            return new ServerList();
++        }
++        try {
++            return parse(new String(Files.read(file), StandardCharsets.UTF_8));
++        } catch (IOException e) {
++            return new ServerList();
++        }
++    }
++
++    void save(File directory) throws IOException {
++        Files.makeDirectories(directory);
++        Files.writeAtomically(new File(directory, FILE),
++                serialize().getBytes(StandardCharsets.UTF_8));
++    }
++
++    /** Returns null if the name and the address are fine, otherwise what is wrong. */
++    static String check(String name, String address) {
++        if (name.isEmpty() || name.length() > 32) {
++            return "Nama harus 1 sampai 32 huruf.";
++        }
++        if (name.indexOf('|') >= 0 || name.indexOf('\n') >= 0 || name.indexOf('\r') >= 0) {
++            return "Nama tidak boleh berisi | atau baris baru.";
++        }
++        return checkAddress(address);
++    }
++
++    /** Accepts {@code host}, {@code host:port} and {@code [ipv6]:port}. */
++    static String checkAddress(String address) {
++        String bad = "Alamat tidak valid. Contoh: contoh.net atau 1.2.3.4:14004.";
++        if (address.isEmpty() || address.length() > 100) {
++            return bad;
++        }
++        String host;
++        String port = null;
++        if (address.startsWith("[")) {
++            int end = address.indexOf(']');
++            if (end < 0) {
++                return bad;
++            }
++            host = address.substring(0, end + 1);
++            String rest = address.substring(end + 1);
++            if (!rest.isEmpty()) {
++                if (!rest.startsWith(":")) {
++                    return bad;
++                }
++                port = rest.substring(1);
++            }
++            if (!IPV6.matcher(host).matches()) {
++                return bad;
++            }
++        } else {
++            int colon = address.indexOf(':');
++            if (colon >= 0) {
++                host = address.substring(0, colon);
++                port = address.substring(colon + 1);
++            } else {
++                host = address;
++            }
++            if (!HOST.matcher(host).matches()) {
++                return bad;
++            }
++        }
++        if (port != null && !port.matches("[0-9]{1,5}")) {
++            return bad;
++        }
++        if (port != null && (Integer.parseInt(port) < 1 || Integer.parseInt(port) > 65535)) {
++            return bad;
++        }
++        return null;
++    }
++
++    /** The host part, without brackets. Lenient: the account page takes any text. */
++    static String hostOf(String address) {
++        address = address.trim();
++        if (address.startsWith("[")) {
++            int end = address.indexOf(']');
++            return end < 0 ? address.substring(1) : address.substring(1, end);
++        }
++        int colon = address.indexOf(':');
++        boolean one = colon >= 0 && colon == address.lastIndexOf(':');
++        return one ? address.substring(0, colon) : address;
++    }
++
++    /** The port in the address, or {@link #DEFAULT_PORT} if there is none. */
++    static int portOf(String address) {
++        address = address.trim();
++        int colon = address.lastIndexOf(':');
++        boolean bracketed = address.startsWith("[");
++        boolean has = colon >= 0 && (bracketed ? colon > address.indexOf(']')
++                : colon == address.indexOf(':'));
++        if (!has) {
++            return DEFAULT_PORT;
++        }
++        try {
++            int port = Integer.parseInt(address.substring(colon + 1));
++            return port >= 1 && port <= 65535 ? port : DEFAULT_PORT;
++        } catch (NumberFormatException e) {
++            return DEFAULT_PORT;
++        }
++    }
++}
+diff --git a/android/app/src/main/java/net/veloren/android/ServerQuery.java b/android/app/src/main/java/net/veloren/android/ServerQuery.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..3201ffabe085c93c59fe242c3f04f42b5bb71253
+--- /dev/null
++++ b/android/app/src/main/java/net/veloren/android/ServerQuery.java
+@@ -0,0 +1,126 @@
++package net.veloren.android;
++
++import java.io.IOException;
++import java.net.DatagramPacket;
++import java.net.DatagramSocket;
++import java.net.InetAddress;
++import java.nio.ByteBuffer;
++import java.nio.ByteOrder;
++import java.nio.charset.StandardCharsets;
++
++/**
++ * Asks a game server about itself over its query port, the way Airshipper and the game's
++ * server browser do: how many players are online, how many fit, and how long a round trip
++ * takes. Free of Android classes so that it can be tested on its own.
++ *
++ * <p>The protocol is the one in the game's {@code common/query_server}. A request is the
++ * version (2 bytes, little-endian), a 64-bit value {@code p} and a 32-bit request code,
++ * all big-endian, padded with zeros to 256 bytes and followed by the bytes "veloren". The
++ * server first answers with a value {@code p} that depends on the sender's address, which
++ * must be repeated in the next request, so nobody can make it answer a forged address.
++ */
++final class ServerQuery {
++    static final int DEFAULT_QUERY_PORT = 14006;
++    static final int TIMEOUT_MS = 3000;
++
++    private static final int REQUEST_INIT = 1;
++    private static final int REQUEST_SERVER_INFO = 2;
++    private static final int RESPONSE_RESPONSE = 1;
++    private static final int RESPONSE_INIT = 2;
++    private static final int RESPONSE_SERVER_INFO = 1;
++    private static final int PACKET_SIZE = 256;
++    private static final byte[] HEADER = "veloren".getBytes(StandardCharsets.US_ASCII);
++
++    static final class Info {
++        final int players;
++        final int capacity;
++        /** The round trip of the query itself, in milliseconds. */
++        final long pingMillis;
++
++        Info(int players, int capacity, long pingMillis) {
++            this.players = players;
++            this.capacity = capacity;
++            this.pingMillis = pingMillis;
++        }
++    }
++
++    static byte[] request(long p, int code) {
++        ByteBuffer buffer = ByteBuffer.allocate(PACKET_SIZE + HEADER.length);
++        buffer.order(ByteOrder.LITTLE_ENDIAN).putShort((short) 0);
++        buffer.order(ByteOrder.BIG_ENDIAN).putLong(p).putInt(code);
++        buffer.position(PACKET_SIZE);
++        buffer.put(HEADER);
++        return buffer.array();
++    }
++
++    /** The {@code p} of an answer to the first request. */
++    static long parseInit(byte[] data, int length) throws IOException {
++        if (length < 14) {
++            throw new IOException("Jawaban query terlalu pendek");
++        }
++        ByteBuffer buffer = ByteBuffer.wrap(data, 0, length);
++        if (buffer.getInt() != RESPONSE_INIT) {
++            throw new IOException("Jawaban query tidak dikenal");
++        }
++        return buffer.getLong();
++    }
++
++    static Info parseInfo(byte[] data, int length, long pingMillis) throws IOException {
++        if (length < 25) {
++            throw new IOException("Jawaban query terlalu pendek");
++        }
++        ByteBuffer buffer = ByteBuffer.wrap(data, 0, length);
++        if (buffer.getInt() != RESPONSE_RESPONSE || buffer.getInt() != RESPONSE_SERVER_INFO) {
++            throw new IOException("Jawaban query tidak dikenal");
++        }
++        buffer.getInt(); // git hash
++        buffer.getLong(); // git timestamp
++        int players = buffer.getShort() & 0xffff;
++        int capacity = buffer.getShort() & 0xffff;
++        return new Info(players, capacity, pingMillis);
++    }
++
++    /** Blocks for at most a few seconds. Never call it from the main thread. */
++    static Info query(String host, int port) throws IOException {
++        return query(host, port, TIMEOUT_MS);
++    }
++
++    static Info query(String host, int port, int timeoutMillis) throws IOException {
++        InetAddress address = InetAddress.getByName(host);
++        try (DatagramSocket socket = new DatagramSocket()) {
++            socket.setSoTimeout(timeoutMillis);
++            byte[] first = request(0, REQUEST_INIT);
++            socket.send(new DatagramPacket(first, first.length, address, port));
++            DatagramPacket answer = receive(socket, address, port);
++            long p = parseInit(answer.getData(), answer.getLength());
++
++            byte[] second = request(p, REQUEST_SERVER_INFO);
++            long start = System.nanoTime();
++            socket.send(new DatagramPacket(second, second.length, address, port));
++            answer = receive(socket, address, port);
++            long millis = Math.max(1, (System.nanoTime() - start) / 1_000_000);
++            return parseInfo(answer.getData(), answer.getLength(), millis);
++        }
++    }
++
++    /** The next datagram from the server; others are ignored until the timeout. */
++    private static DatagramPacket receive(DatagramSocket socket, InetAddress address, int port)
++            throws IOException {
++        long deadline = System.nanoTime() + socket.getSoTimeout() * 1_000_000L;
++        while (true) {
++            long left = (deadline - System.nanoTime()) / 1_000_000L;
++            if (left <= 0) {
++                throw new IOException("Tidak ada jawaban dari port query");
++            }
++            socket.setSoTimeout((int) left);
++            DatagramPacket packet = new DatagramPacket(new byte[512], 512);
++            socket.receive(packet);
++            if (packet.getAddress().equals(address) && packet.getPort() == port) {
++                return packet;
++            }
++        }
++    }
++
++    private ServerQuery() {
++    }
++}
+diff --git a/voxygen/src/app.rs b/voxygen/src/app.rs
+index 028418a1e50ec10bad8d5aa448734b127fdffe86..370518c4dfa8b5c21cd3078fdf2b04b9d1215bb6 100644
+--- a/voxygen/src/app.rs
++++ b/voxygen/src/app.rs
+@@ -290,8 +290,11 @@ fn apply_launcher_graphics(
+     settings: &mut Settings,
+ ) {
+     use crate::{
+-        launcher_config::{self, BlockStyle, RenderMode},
+-        render::{CloudMode, ExperimentalShader, ShadowMode},
++        launcher_config::{self, BlockStyle, Lighting, Reflection, RenderMode, Shadow},
++        render::{
++            CloudMode, ExperimentalShader, LightingMode, ReflectionMode, ShadowMapMode,
++            ShadowMode,
++        },
+         settings::Fps,
+     };
+ 
+@@ -301,7 +304,9 @@ fn apply_launcher_graphics(
+     let apply_blocks = launcher_config::blocks_pending(launcher_dir, &blocks);
+     let render = launcher_config::current().render;
+     let apply_render = launcher_config::render_pending(launcher_dir, &render);
+-    if !apply_choices && !apply_blocks && !apply_render {
++    let shader = launcher_config::current().shader;
++    let apply_shader = launcher_config::shader_pending(launcher_dir, &shader);
++    if !apply_choices && !apply_blocks && !apply_render && !apply_shader {
+         return;
+     }
+     let graphics = &mut settings.graphics;
+@@ -324,6 +329,34 @@ fn apply_launcher_graphics(
+             };
+         }
+     }
++    if apply_shader {
++        let render_mode = &mut graphics.render_mode;
++        if let Some(lighting) = shader.lighting {
++            render_mode.lighting = match lighting {
++                Lighting::Lambertian => LightingMode::Lambertian,
++                Lighting::BlinnPhong => LightingMode::BlinnPhong,
++                Lighting::Ashikhmin => LightingMode::Ashikhmin,
++            };
++        }
++        if let Some(reflection) = shader.reflection {
++            render_mode.reflection = match reflection {
++                Reflection::Low => ReflectionMode::Low,
++                Reflection::Medium => ReflectionMode::Medium,
++                Reflection::High => ReflectionMode::High,
++            };
++        }
++    }
++    // Also after newer graphics choices alone: the shader page stays in charge of
++    // shadows for as long as it has a say.
++    if (apply_shader || apply_choices)
++        && let Some(shadow) = shader.shadow
++    {
++        graphics.render_mode.shadow = match shadow {
++            Shadow::None => ShadowMode::None,
++            Shadow::Cheap => ShadowMode::Cheap,
++            Shadow::Map => ShadowMode::Map(ShadowMapMode::default()),
++        };
++    }
+     // The render mode goes first: a block style chosen on its own wins over it.
+     if apply_render && let Some(mode) = render.mode {
+         let render_mode = &mut graphics.render_mode;
+@@ -373,6 +406,10 @@ fn apply_launcher_graphics(
+     {
+         warn!(?error, "Could not record the applied block style");
+     }
++    if apply_shader && let Err(error) = launcher_config::mark_shader_applied(launcher_dir, &shader)
++    {
++        warn!(?error, "Could not record the applied shader choices");
++    }
+     if apply_render && let Err(error) = launcher_config::mark_render_applied(launcher_dir, &render)
+     {
+         warn!(?error, "Could not record the applied render mode");
+diff --git a/voxygen/src/launcher_config.rs b/voxygen/src/launcher_config.rs
+index b593bf1c7960edaf6577b89427b0592d276b93f0..7c6e0c1e950b20e0a1d8eae820055d43b9f9a010 100644
+--- a/voxygen/src/launcher_config.rs
++++ b/voxygen/src/launcher_config.rs
+@@ -10,6 +10,10 @@
+ //! perf.render_scale=0.5
+ //! blocks.revision=4
+ //! blocks.style=pixel           (or original, brick)
++//! shader.revision=7
++//! shader.lighting=lambertian   (or blinnphong, ashikhmin)
++//! shader.reflection=low        (or medium, high)
++//! shader.shadow=none           (or cheap, map)
+ //! render.revision=5
+ //! render.mode=minecraft        (or default)
+ //! heat.guard=1                 (0 keeps full speed on a hot phone)
+@@ -29,6 +33,7 @@ const CONFIG_FILE: &str = "config.txt";
+ const APPLIED_FILE: &str = "graphics-applied.txt";
+ const BLOCKS_APPLIED_FILE: &str = "blocks-applied.txt";
+ const RENDER_APPLIED_FILE: &str = "render-applied.txt";
++const SHADER_APPLIED_FILE: &str = "shader-applied.txt";
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Anchor {
+@@ -89,6 +94,43 @@ pub enum RenderMode {
+     Minecraft,
+ }
+ 
++/// The game's built-in lighting shaders, cheapest first.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Lighting {
++    Lambertian,
++    BlinnPhong,
++    Ashikhmin,
++}
++
++/// The game's built-in reflection shaders, cheapest first.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Reflection {
++    Low,
++    Medium,
++    High,
++}
++
++/// The game's built-in shadow variants, cheapest first.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Shadow {
++    None,
++    /// Circles under figures.
++    Cheap,
++    /// A shadow map.
++    Map,
++}
++
++/// Lighting, reflection and shadows chosen in the launcher. These are variants the
++/// game already compiles in, so they need no shader files. Applied once per
++/// `revision`, so that changes made in the in-game settings afterwards are kept.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct Shader {
++    pub revision: u64,
++    pub lighting: Option<Lighting>,
++    pub reflection: Option<Reflection>,
++    pub shadow: Option<Shadow>,
++}
++
+ /// The render mode chosen in the launcher. Applied once per `revision`, so that
+ /// changes made in the in-game settings afterwards are kept.
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+@@ -106,6 +148,7 @@ pub struct LauncherConfig {
+     pub graphics: Graphics,
+     pub blocks: Blocks,
+     pub render: Render,
++    pub shader: Shader,
+     /// Draw less while the phone is hot.
+     pub heat_guard: bool,
+ }
+@@ -119,6 +162,7 @@ impl Default for LauncherConfig {
+             graphics: Graphics::default(),
+             blocks: Blocks::default(),
+             render: Render::default(),
++            shader: Shader::default(),
+             heat_guard: true,
+         }
+     }
+@@ -191,6 +235,31 @@ impl LauncherConfig {
+                         _ => None,
+                     };
+                 },
++                "shader.revision" => config.shader.revision = value.parse().unwrap_or(0),
++                "shader.lighting" => {
++                    config.shader.lighting = match value {
++                        "lambertian" => Some(Lighting::Lambertian),
++                        "blinnphong" => Some(Lighting::BlinnPhong),
++                        "ashikhmin" => Some(Lighting::Ashikhmin),
++                        _ => None,
++                    };
++                },
++                "shader.reflection" => {
++                    config.shader.reflection = match value {
++                        "low" => Some(Reflection::Low),
++                        "medium" => Some(Reflection::Medium),
++                        "high" => Some(Reflection::High),
++                        _ => None,
++                    };
++                },
++                "shader.shadow" => {
++                    config.shader.shadow = match value {
++                        "none" => Some(Shadow::None),
++                        "cheap" => Some(Shadow::Cheap),
++                        "map" => Some(Shadow::Map),
++                        _ => None,
++                    };
++                },
+                 "render.revision" => config.render.revision = value.parse().unwrap_or(0),
+                 "render.mode" => {
+                     config.render.mode = match value {
+@@ -250,6 +319,16 @@ pub fn mark_blocks_applied(dir: &Path, blocks: &Blocks) -> std::io::Result<()> {
+     std::fs::write(dir.join(BLOCKS_APPLIED_FILE), blocks.revision.to_string())
+ }
+ 
++/// Whether the shader choices made in `dir` still have to be applied.
++pub fn shader_pending(dir: &Path, shader: &Shader) -> bool {
++    pending(&dir.join(SHADER_APPLIED_FILE), shader.revision)
++}
++
++/// Remembers that this revision of the shader choices has been applied.
++pub fn mark_shader_applied(dir: &Path, shader: &Shader) -> std::io::Result<()> {
++    std::fs::write(dir.join(SHADER_APPLIED_FILE), shader.revision.to_string())
++}
++
+ /// Finished chunk meshes uploaded to the GPU per frame in the Minecraft render
+ /// mode. Uploading one means creating its buffers and filling two atlas
+ /// textures, so a slow frame must not also take a whole second's worth of them.
+@@ -365,6 +444,38 @@ mod tests {
+         std::fs::remove_dir_all(&dir).unwrap();
+     }
+ 
++    #[test]
++    fn shader_choices_are_read_and_applied_once_per_revision() {
++        let config = LauncherConfig::parse(
++            "shader.revision=7\nshader.lighting=lambertian\nshader.reflection=low\nshader.shadow=map\n",
++        );
++        assert_eq!(config.shader, Shader {
++            revision: 7,
++            lighting: Some(Lighting::Lambertian),
++            reflection: Some(Reflection::Low),
++            shadow: Some(Shadow::Map),
++        });
++        // An unknown value leaves just that choice to the game.
++        let partial = LauncherConfig::parse(
++            "shader.revision=2\nshader.lighting=gold\nshader.shadow=none\n",
++        );
++        assert_eq!(partial.shader.lighting, None);
++        assert_eq!(partial.shader.reflection, None);
++        assert_eq!(partial.shader.shadow, Some(Shadow::None));
++        let dir = std::env::temp_dir().join(format!("launcher-shader-{}", std::process::id()));
++        std::fs::create_dir_all(&dir).unwrap();
++        assert!(!shader_pending(&dir, &Shader::default()));
++        assert!(shader_pending(&dir, &config.shader));
++        mark_shader_applied(&dir, &config.shader).unwrap();
++        assert!(!shader_pending(&dir, &config.shader));
++        let next = Shader {
++            revision: 8,
++            ..config.shader
++        };
++        assert!(shader_pending(&dir, &next));
++        let _ = std::fs::remove_dir_all(&dir);
++    }
++
+     #[test]
+     fn minecraft_mode_uploads_a_few_chunks_per_frame() {
+         assert_eq!(chunk_uploads(Some(RenderMode::Minecraft), 24), 3);
