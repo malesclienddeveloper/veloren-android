@@ -1,0 +1,15 @@
+diff --git a/assets/voxygen/shaders/include/light.glsl b/assets/voxygen/shaders/include/light.glsl
+index 1a2f790b241f8fa7fc5659ce46d47d212e2a3a52..c4202d89eaf6cc6f60ebb5e23f646879d024a577 100644
+--- a/assets/voxygen/shaders/include/light.glsl
++++ b/assets/voxygen/shaders/include/light.glsl
+@@ -118,7 +118,9 @@ float lights_at(vec3 wpos, vec3 wnorm, vec3 /*cam_to_frag*/view_dir, vec3 mu, ve
+         }
+         
+         // NOTE: This normalizes strength to 0.25 at the center of the point source.
+-        float dist_strength = 3.0 / (5 + distance_2);
++        // Android: the tail falls off more slowly so a lantern still lights the
++        // surroundings at night (about twice as bright at 5 blocks, 2.4x at 15).
++        float dist_strength = 3.0 / (5 + 0.4 * distance_2);
+ 
+         float strength = dist_strength;
+ 
