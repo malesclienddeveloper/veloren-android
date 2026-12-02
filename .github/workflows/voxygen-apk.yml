@@ -74,6 +74,13 @@ jobs:
           if [ -z "$base" ]; then
             echo "::error::Dasar port ($PORT_BASE, tree $PORT_BASE_TREE) tidak ada di master Veloren resmi"
             git log -3 --format='%H %T %ad %s' FETCH_HEAD
+            echo "--- diagnosa"
+            git log --format='%H %T %ct %s' FETCH_HEAD | awk '$3 >= 1793040000 && $3 <= 1793050000' | head
+            git remote add fork https://github.com/ejir/veloren.git
+            git fetch -q fork "$PORT_BASE"
+            for c in $(git log --format='%H %ct' FETCH_HEAD | awk '$2 >= 1793040000 && $2 <= 1793050000 {print $1}'); do
+              echo "== $c vs fork base"; git diff --stat "$c" "$PORT_BASE" | tail -5
+            done
             exit 1
           fi
           echo "Dasar port: $base"
