@@ -28,7 +28,9 @@ permissions:
 env:
   # Commit Veloren resmi yang menjadi dasar port Android.
   PORT_BASE: 648ec121ee78815d8c5288ec1ec648893ef20cdd
-  PORT_BASE_TREE: 8ea31330f220ba40db9a47f7844d1917052a5d83
+  # Commit itu di GitLab: waktu commit (detik) dan judulnya.
+  PORT_BASE_TIME: "1793044223"
+  PORT_BASE_SUBJECT: "Merge branch 'vrenovate/rustyline-19.x' into 'master'"
 
 jobs:
   debug-apk:
@@ -65,22 +67,12 @@ jobs:
           # GitLab tidak mau memberi commit lewat hash saja ("not our ref"),
           # jadi ambil riwayat master lalu cari dasar port di dalamnya.
           git fetch -q upstream master
-          if git cat-file -e "$PORT_BASE^{commit}" 2>/dev/null; then
-            base="$PORT_BASE"
-          else
-            # Hash di fork GitHub bisa berbeda; cari commit resmi dengan isi sama.
-            base="$(git log --format='%H %T' FETCH_HEAD | awk -v t="$PORT_BASE_TREE" '$2 == t {print $1; exit}')"
-          fi
+          # Hash di fork GitHub berbeda dari GitLab (isi berkasnya sama), jadi
+          # dasar port dicari lewat waktu commit dan judulnya.
+          base="$(git log --format='%H %ct %s' FETCH_HEAD \
+            | awk -v t="$PORT_BASE_TIME" -v s="$PORT_BASE_SUBJECT" '$2 == t && index($0, s) {print $1; exit}')"
           if [ -z "$base" ]; then
-            echo "::error::Dasar port ($PORT_BASE, tree $PORT_BASE_TREE) tidak ada di master Veloren resmi"
-            git log -3 --format='%H %T %ad %s' FETCH_HEAD
-            echo "--- diagnosa"
-            git log --format='%H %T %ct %s' FETCH_HEAD | awk '$3 >= 1793040000 && $3 <= 1793050000' | head
-            git remote add fork https://github.com/ejir/veloren.git
-            git fetch -q fork "$PORT_BASE"
-            for c in $(git log --format='%H %ct' FETCH_HEAD | awk '$2 >= 1793040000 && $2 <= 1793050000 {print $1}'); do
-              echo "== $c vs fork base"; git diff --stat "$c" "$PORT_BASE" | tail -5
-            done
+            echo "::error::Dasar port ($PORT_BASE_SUBJECT, $PORT_BASE_TIME) tidak ada di master Veloren resmi"
             exit 1
           fi
           echo "Dasar port: $base"
