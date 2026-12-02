@@ -1,4 +1,5 @@
-# Build APK Voxygen asli: port Android dari fork ejir/veloren (commit dipatok)
+# Build APK Voxygen asli: port Android (android-port/port-base.patch, disalin dari
+# fork ejir/veloren commit f7f1684, jadi tidak lagi bergantung pada fork itu)
 # + patch di android-patches/ + rilis MINGGUAN terbaru dari Veloren resmi
 # (commit dari API Airshipper, launcher resmi Veloren), lalu diterbitkan di
 # Releases supaya launcher di dalam APK bisa mengunduh update.
@@ -25,7 +26,8 @@ permissions:
   contents: read
 
 env:
-  PORT_COMMIT: f7f1684ddf9b44928af810964f11321692c8cf7b
+  # Commit Veloren resmi yang menjadi dasar port Android.
+  PORT_BASE: 648ec121ee78815d8c5288ec1ec648893ef20cdd
 
 jobs:
   debug-apk:
@@ -50,29 +52,29 @@ jobs:
           path: kit
           persist-credentials: false
 
-      - name: Checkout port Android (fork)
-        uses: actions/checkout@v4
-        with:
-          repository: ejir/veloren
-          ref: ${{ env.PORT_COMMIT }}
-          path: src
-          # Riwayat penuh agar commit dasar port tersedia. Jangan pakai partial
-          # clone (filter): git-lfs gagal memindai file di clone seperti itu.
-          fetch-depth: 0
-          persist-credentials: false
+      - name: Ambil dasar port dari Veloren resmi
+        env:
+          GIT_LFS_SKIP_SMUDGE: "1"
+        run: |
+          # Riwayat penuh (tanpa partial clone): git-lfs gagal memindai clone
+          # seperti itu.
+          git init -q src
+          cd src
+          git remote add upstream https://gitlab.com/veloren/veloren.git
+          git fetch -q upstream "$PORT_BASE"
+          git checkout -q --detach "$PORT_BASE"
 
       - name: Pasang port Android di atas rilis mingguan Veloren resmi
         id: versi
         working-directory: src
         env:
           GIT_LFS_SKIP_SMUDGE: "1"
-          # Commit upstream yang menjadi dasar fork.
-          PORT_BASE: 648ec121ee78815d8c5288ec1ec648893ef20cdd
           # Diisi oleh "Cek update Veloren" dari API Airshipper.
           UPSTREAM_COMMIT: ${{ inputs.upstream_commit }}
         run: |
           git config user.name "android-build"
           git config user.email "android-build@users.noreply.github.com"
+          git apply --index --verbose ../kit/android-port/port-base.patch
           git apply --index --verbose ../kit/android-patches/*.patch
           git commit -qm "android patches"
           port="$(git rev-parse HEAD)"
@@ -81,7 +83,6 @@ jobs:
           # Hash commit di GitLab berbeda dari fork di GitHub, jadi tidak bisa
           # di-merge. Selisih port diterapkan dengan 3-way di atas master resmi.
           # HEAD tetap commit resmi, sehingga versi yang dilaporkan ke server asli.
-          git remote add upstream https://gitlab.com/veloren/veloren.git
           if [ -n "${UPSTREAM_COMMIT:-}" ]; then
             # Commit yang dilaporkan API Airshipper; build persis versi itu.
             echo "Memakai commit dari API Airshipper: $UPSTREAM_COMMIT"
@@ -97,9 +98,6 @@ jobs:
 
           git lfs install --local
           git lfs fetch upstream "$(git rev-parse HEAD)"
-          # Berkas LFS yang hanya ada di port (kalau ada) diambil dari fork.
-          changed="$(git diff --cached --name-only "HEAD" | paste -sd, -)"
-          git lfs fetch origin "$port" --include="$changed" --exclude=""
           git lfs checkout
           missing="$(git lfs ls-files | awk '$2 == "-"')"
           if [ -n "$missing" ]; then
@@ -283,7 +281,7 @@ jobs:
           Build otomatis Veloren untuk Android (arm64), tidak resmi dan eksperimental.
 
           - Veloren resmi (weekly): https://gitlab.com/veloren/veloren/-/tree/$COMMIT
-          - Port Android: https://github.com/ejir/veloren/tree/$PORT_COMMIT
+          - Port Android: android-port/port-base.patch (asal: https://github.com/ejir/veloren, commit f7f1684)
           - Patch dan workflow: https://github.com/$GITHUB_REPOSITORY/tree/$KIT_SHA
 
           Veloren berlisensi GPL-3.0.
