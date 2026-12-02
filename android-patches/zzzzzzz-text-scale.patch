@@ -1,0 +1,414 @@
+diff --git a/assets/voxygen/i18n/en/hud/settings.ftl b/assets/voxygen/i18n/en/hud/settings.ftl
+index 2551a1d1c0d27426343d1cd11c1c97d38e1c7dcb..4b60bcfe21c0b09e1507dca964a7830edf997873 100644
+--- a/assets/voxygen/i18n/en/hud/settings.ftl
++++ b/assets/voxygen/i18n/en/hud/settings.ftl
+@@ -15,6 +15,11 @@ hud-settings-tips_on_startup = Tips-On-Startup
+ hud-settings-ui_scale = UI-Scale
+ hud-settings-relative_scaling = Relative Scaling
+ hud-settings-custom_scaling = Custom Scaling
++hud-settings-text_scale = Text size
++hud-settings-text_scale_small = Small
++hud-settings-text_scale_medium = Medium
++hud-settings-text_scale_large = Large
++hud-settings-text_scale_very_large = Very large
+ hud-settings-crosshair = Crosshair
+ hud-settings-opacity = Opacity
+ hud-settings-hotbar = Hotbar
+diff --git a/voxygen/src/hud/mod.rs b/voxygen/src/hud/mod.rs
+index 8714ea8fdef48101eeb5dd3aca0cf17020ce1e87..5214ee485157a2c8331fa192b5825af173284090 100755
+--- a/voxygen/src/hud/mod.rs
++++ b/voxygen/src/hud/mod.rs
+@@ -1495,8 +1495,9 @@ impl Hud {
+         // Load item text ("reference" to name and description)
+         let item_i18n = ItemI18n::new_expect();
+         // Load fonts.
+-        let fonts = Fonts::load(global_state.i18n.read().fonts(), &mut ui)
++        let mut fonts = Fonts::load(global_state.i18n.read().fonts(), &mut ui)
+             .expect("Impossible to load fonts!");
++        fonts.set_text_scale(global_state.settings.interface.text_scale());
+         // Get the server name.
+         let server = &client.server_info().name;
+         // Get the id, unwrap is safe because this CANNOT be None at this
+@@ -1592,8 +1593,14 @@ impl Hud {
+         self.show.prompt_dialog = Some(prompt_dialog);
+     }
+ 
+-    pub fn update_fonts(&mut self, i18n: &Localization) {
++    pub fn update_fonts(&mut self, i18n: &Localization, text_scale: f32) {
+         self.fonts = Fonts::load(i18n.fonts(), &mut self.ui).expect("Impossible to load fonts!");
++        self.fonts.set_text_scale(text_scale);
++    }
++
++    /// Update the text scale multiplier on all loaded fonts at runtime.
++    pub fn set_text_scale(&mut self, text_scale: f32) {
++        self.fonts.set_text_scale(text_scale);
+     }
+ 
+     pub fn set_slots_use_prefixes(&mut self, use_prefixes: bool) {
+diff --git a/voxygen/src/hud/settings_window/interface.rs b/voxygen/src/hud/settings_window/interface.rs
+index 2b54e660f2d447bee0af7bf1fc55777653a184fa..f934bc0a804cf6154552cbef4860244b59d63b47 100644
+--- a/voxygen/src/hud/settings_window/interface.rs
++++ b/voxygen/src/hud/settings_window/interface.rs
+@@ -27,6 +27,17 @@ widget_ids! {
+         ui_scale_slider,
+         ui_scale_value,
+         ui_scale_list,
++        text_scale_label,
++        text_scale_slider,
++        text_scale_value,
++        text_scale_small_button,
++        text_scale_medium_button,
++        text_scale_large_button,
++        text_scale_very_large_button,
++        text_scale_small_text,
++        text_scale_medium_text,
++        text_scale_large_text,
++        text_scale_very_large_text,
+         relative_to_win_button,
+         relative_to_win_text,
+         absolute_scale_button,
+@@ -670,6 +681,136 @@ impl Widget for Interface<'_> {
+                 .set(state.ids.ui_scale_slider, ui);
+         }
+ 
++        // Text scale
++        let text_scale = self.global_state.settings.interface.text_scale();
++        Text::new(&self.localized_strings.get_msg("hud-settings-text_scale"))
++            .down_from(state.ids.ui_scale_slider, 10.0)
++            .font_size(self.fonts.cyri.scale(18))
++            .font_id(self.fonts.cyri.conrod_id)
++            .color(TEXT_COLOR)
++            .set(state.ids.text_scale_label, ui);
++
++        // Slider: 0.8 ..= 2.0 with a 0.05 step (stored as hundredths 16..=40).
++        let text_scale_index = (text_scale * 100.0).round() as u32;
++        if let Some(new_index) = ImageSlider::discrete(
++            text_scale_index,
++            16,
++            40,
++            self.imgs.slider_indicator,
++            self.imgs.slider,
++        )
++        .w_h(208.0, 22.0)
++        .down_from(state.ids.text_scale_label, 8.0)
++        .track_breadth(30.0)
++        .slider_length(10.0)
++        .pad_track((5.0, 5.0))
++        .set(state.ids.text_scale_slider, ui)
++        {
++            let new_val = new_index as f32 / 100.0;
++            events.push(TextScale(new_val));
++        }
++        Text::new(&format!("{}%", (text_scale * 100.0).round() as u32))
++            .right_from(state.ids.text_scale_slider, 10.0)
++            .font_size(self.fonts.cyri.scale(14))
++            .font_id(self.fonts.cyri.conrod_id)
++            .color(TEXT_COLOR)
++            .set(state.ids.text_scale_value, ui);
++
++        // Preset buttons: Small / Medium / Large / Very large.
++        let preset_button = |selected: bool| {
++            if selected {
++                self.imgs.check_checked
++            } else {
++                self.imgs.check
++            }
++        };
++        let preset_hover = |selected: bool| {
++            if selected {
++                self.imgs.check_checked_mo
++            } else {
++                self.imgs.check_mo
++            }
++        };
++        let preset_press = |selected: bool| {
++            if selected {
++                self.imgs.check_checked
++            } else {
++                self.imgs.check_press
++            }
++        };
++
++        let small_selected = (text_scale - 0.90).abs() < 0.01;
++        if Button::image(preset_button(small_selected))
++            .w_h(12.0, 12.0)
++            .down_from(state.ids.text_scale_slider, 8.0)
++            .hover_image(preset_hover(small_selected))
++            .press_image(preset_press(small_selected))
++            .set(state.ids.text_scale_small_button, ui)
++            .was_clicked()
++        {
++            events.push(TextScale(0.90));
++        }
++        Text::new(&self.localized_strings.get_msg("hud-settings-text_scale_small"))
++            .right_from(state.ids.text_scale_small_button, 10.0)
++            .font_size(self.fonts.cyri.scale(14))
++            .font_id(self.fonts.cyri.conrod_id)
++            .color(TEXT_COLOR)
++            .set(state.ids.text_scale_small_text, ui);
++
++        let medium_selected = (text_scale - 1.00).abs() < 0.01;
++        if Button::image(preset_button(medium_selected))
++            .w_h(12.0, 12.0)
++            .right_from(state.ids.text_scale_small_text, 10.0)
++            .hover_image(preset_hover(medium_selected))
++            .press_image(preset_press(medium_selected))
++            .set(state.ids.text_scale_medium_button, ui)
++            .was_clicked()
++        {
++            events.push(TextScale(1.00));
++        }
++        Text::new(&self.localized_strings.get_msg("hud-settings-text_scale_medium"))
++            .right_from(state.ids.text_scale_medium_button, 10.0)
++            .font_size(self.fonts.cyri.scale(14))
++            .font_id(self.fonts.cyri.conrod_id)
++            .color(TEXT_COLOR)
++            .set(state.ids.text_scale_medium_text, ui);
++
++        let large_selected = (text_scale - 1.25).abs() < 0.01;
++        if Button::image(preset_button(large_selected))
++            .w_h(12.0, 12.0)
++            .right_from(state.ids.text_scale_medium_text, 10.0)
++            .hover_image(preset_hover(large_selected))
++            .press_image(preset_press(large_selected))
++            .set(state.ids.text_scale_large_button, ui)
++            .was_clicked()
++        {
++            events.push(TextScale(1.25));
++        }
++        Text::new(&self.localized_strings.get_msg("hud-settings-text_scale_large"))
++            .right_from(state.ids.text_scale_large_button, 10.0)
++            .font_size(self.fonts.cyri.scale(14))
++            .font_id(self.fonts.cyri.conrod_id)
++            .color(TEXT_COLOR)
++            .set(state.ids.text_scale_large_text, ui);
++
++        let very_large_selected = (text_scale - 1.60).abs() < 0.01;
++        if Button::image(preset_button(very_large_selected))
++            .w_h(12.0, 12.0)
++            .right_from(state.ids.text_scale_large_text, 10.0)
++            .hover_image(preset_hover(very_large_selected))
++            .press_image(preset_press(very_large_selected))
++            .set(state.ids.text_scale_very_large_button, ui)
++            .was_clicked()
++        {
++            events.push(TextScale(1.60));
++        }
++        Text::new(&self.localized_strings.get_msg("hud-settings-text_scale_very_large"))
++            .right_from(state.ids.text_scale_very_large_button, 10.0)
++            .font_size(self.fonts.cyri.scale(14))
++            .font_id(self.fonts.cyri.conrod_id)
++            .color(TEXT_COLOR)
++            .set(state.ids.text_scale_very_large_text, ui);
++
+         // Crosshair Options
+         // Crosshair Types
+         // Round
+diff --git a/voxygen/src/session/settings_change.rs b/voxygen/src/session/settings_change.rs
+index 61cc4597a093ed8348a7cdf06cad5ed5198f664e..f164534846ef5c05ed582eba9766ebf4e282537d 100644
+--- a/voxygen/src/session/settings_change.rs
++++ b/voxygen/src/session/settings_change.rs
+@@ -198,6 +198,7 @@ pub enum Interface {
+     SlotsUsePrefixes(bool),
+     SlotsPrefixSwitchPoint(u32),
+     ToggleCompactItemSlots(bool),
++    TextScale(f32),
+ 
+     ResetInterfaceSettings,
+ }
+@@ -850,6 +851,10 @@ impl SettingsChange {
+                     Interface::ToggleCompactItemSlots(toggle_compact_item_slots) => {
+                         settings.interface.toggle_compact_item_slots = toggle_compact_item_slots;
+                     },
++                    Interface::TextScale(text_scale) => {
++                        settings.interface.text_scale = text_scale;
++                        session_state.hud.set_text_scale(text_scale);
++                    },
+                     Interface::ResetInterfaceSettings => {
+                         // Reset Interface Settings
+                         let tmp = settings.interface.intro_show;
+@@ -861,6 +866,9 @@ impl SettingsChange {
+                         session_state
+                             .hud
+                             .set_scaling_mode(settings.interface.ui_scale);
++                        session_state
++                            .hud
++                            .set_text_scale(settings.interface.text_scale());
+                     },
+                     Interface::RowBackgroundOpacity(opacity) => {
+                         settings.interface.row_background_opacity = opacity;
+@@ -883,7 +891,9 @@ impl SettingsChange {
+                     global_state
+                         .i18n
+                         .set_english_fallback(settings.language.use_english_fallback);
+-                    session_state.hud.update_fonts(&global_state.i18n.read());
++                    session_state
++                        .hud
++                        .update_fonts(&global_state.i18n.read(), settings.interface.text_scale());
+                 },
+                 Language::ToggleEnglishFallback(toggle_fallback) => {
+                     settings.language.use_english_fallback = toggle_fallback;
+diff --git a/voxygen/src/settings/interface.rs b/voxygen/src/settings/interface.rs
+index 62996876a72b6ae19477a5a817c5ddf2e93c8f41..a6a4be39b742a84f66457c3d5f211b12f7e97dd7 100644
+--- a/voxygen/src/settings/interface.rs
++++ b/voxygen/src/settings/interface.rs
+@@ -5,6 +5,19 @@ use crate::{
+ use common::comp::skillset::SkillGroupKind;
+ use serde::{Deserialize, Serialize};
+ 
++/// Minimum allowed text scale multiplier.
++pub const TEXT_SCALE_MIN: f32 = 0.8;
++/// Maximum allowed text scale multiplier.
++pub const TEXT_SCALE_MAX: f32 = 2.0;
++
++/// Default text scale multiplier on desktop.
++#[cfg(not(target_os = "android"))]
++fn default_text_scale() -> f32 { 1.0 }
++/// Default text scale multiplier on Android (only applied when the user has
++/// never saved a value of their own).
++#[cfg(target_os = "android")]
++fn default_text_scale() -> f32 { 1.25 }
++
+ /// `InterfaceSettings` contains UI, HUD and Map options.
+ #[derive(Clone, Debug, Serialize, Deserialize)]
+ #[serde(default)]
+@@ -37,6 +50,10 @@ pub struct InterfaceSettings {
+     pub enable_poise_bar: bool,
+     pub use_health_prefixes: bool,
+     pub ui_scale: ScaleMode,
++    /// User-requested multiplier for all UI font sizes (applied on top of
++    /// `ui_scale`). Clamped to [TEXT_SCALE_MIN, TEXT_SCALE_MAX] when read.
++    #[serde(default = "default_text_scale")]
++    pub text_scale: f32,
+     pub map_zoom: f64,
+     pub map_show_topo_map: bool,
+     pub map_show_difficulty: bool,
+@@ -97,6 +114,7 @@ impl Default for InterfaceSettings {
+             enable_poise_bar: true,
+             use_health_prefixes: true,
+             ui_scale: ScaleMode::RelativeToWindow([1920.0, 1080.0].into()),
++            text_scale: default_text_scale(),
+             map_zoom: 10.0,
+             map_show_topo_map: true,
+             map_show_difficulty: true,
+@@ -129,6 +147,11 @@ impl Default for InterfaceSettings {
+     }
+ }
+ 
++impl InterfaceSettings {
++    /// Read the text scale multiplier, clamped to the allowed range.
++    pub fn text_scale(&self) -> f32 { self.text_scale.clamp(TEXT_SCALE_MIN, TEXT_SCALE_MAX) }
++}
++
+ #[cfg(feature = "egui-ui")]
+ impl InterfaceSettings {
+     pub fn egui_enabled(&self) -> bool { self.toggle_egui_debug }
+diff --git a/voxygen/src/ui/fonts.rs b/voxygen/src/ui/fonts.rs
+index 2ca3820a470b278c0b8a57fbeb61fbe0b5c36f56..b83e9b47a2c9326378829a39286e3de0c911f3f9 100644
+--- a/voxygen/src/ui/fonts.rs
++++ b/voxygen/src/ui/fonts.rs
+@@ -4,6 +4,7 @@ use common::assets::{self, AssetExt};
+ pub struct Font {
+     metadata: i18n::Font,
+     pub conrod_id: conrod_core::text::font::Id,
++    text_scale: f32,
+ }
+ 
+ impl Font {
+@@ -13,11 +14,18 @@ impl Font {
+         Ok(Self {
+             metadata: font.clone(),
+             conrod_id: ui.new_font(raw_font),
++            text_scale: 1.0,
+         })
+     }
+ 
+-    /// Scale input size to final UI size
+-    pub fn scale(&self, value: u32) -> u32 { self.metadata.scale(value) }
++    /// Scale input size to final UI size, honoring the user text_scale setting.
++    pub fn scale(&self, value: u32) -> u32 {
++        (self.metadata.scale(value) as f32 * self.text_scale) as u32
++    }
++
++    /// Update the text scale multiplier at runtime. Callers must refresh the
++    /// conrod glyph cache (re-layout text) after changing this.
++    pub fn set_text_scale(&mut self, text_scale: f32) { self.text_scale = text_scale; }
+ }
+ 
+ macro_rules! conrod_fonts {
+@@ -25,6 +33,7 @@ macro_rules! conrod_fonts {
+         $(
+             pub struct Fonts {
+                 $(pub $name: Font,)*
++                text_scale: f32,
+             }
+ 
+             impl Fonts {
+@@ -32,8 +41,15 @@ macro_rules! conrod_fonts {
+                 pub fn load(fonts: &i18n::Fonts, ui: &mut crate::ui::Ui) -> Result<Self, assets::Error> {
+                     Ok(Self {
+                         $( $name: Font::new(fonts.get(stringify!($name)).unwrap(), ui)?, )*
++                        text_scale: 1.0,
+                     })
+                 }
++
++                /// Update the text scale multiplier on every loaded font at runtime.
++                pub fn set_text_scale(&mut self, text_scale: f32) {
++                    self.text_scale = text_scale;
++                    $( self.$name.set_text_scale(text_scale); )*
++                }
+             }
+         )*
+     };
+@@ -46,6 +62,7 @@ conrod_fonts! {
+ pub struct IcedFont {
+     metadata: i18n::Font,
+     pub id: crate::ui::ice::FontId,
++    text_scale: f32,
+ }
+ 
+ impl IcedFont {
+@@ -55,12 +72,18 @@ impl IcedFont {
+         Ok(Self {
+             metadata: font.clone(),
+             id: ui.add_font(raw_font),
++            text_scale: 1.0,
+         })
+     }
+ 
+-    /// Scale input size to final UI size
++    /// Scale input size to final UI size, honoring the user text_scale setting.
+     /// TODO: change metadata to use u16
+-    pub fn scale(&self, value: u16) -> u16 { self.metadata.scale(value as u32) as u16 }
++    pub fn scale(&self, value: u16) -> u16 {
++        (self.metadata.scale(value as u32) as f32 * self.text_scale) as u16
++    }
++
++    /// Update the text scale multiplier at runtime.
++    pub fn set_text_scale(&mut self, text_scale: f32) { self.text_scale = text_scale; }
+ }
+ 
+ macro_rules! iced_fonts {
+@@ -68,14 +91,22 @@ macro_rules! iced_fonts {
+         $(
+             pub struct IcedFonts {
+                 $(pub $name: IcedFont,)*
++                text_scale: f32,
+             }
+ 
+             impl IcedFonts {
+                 pub fn load(fonts: &i18n::Fonts, ui: &mut crate::ui::ice::IcedUi) -> Result<Self, assets::Error> {
+                     Ok(Self {
+                         $( $name: IcedFont::new(fonts.get(stringify!($name)).unwrap(), ui)?, )*
++                        text_scale: 1.0,
+                     })
+                 }
++
++                /// Update the text scale multiplier on every loaded font at runtime.
++                pub fn set_text_scale(&mut self, text_scale: f32) {
++                    self.text_scale = text_scale;
++                    $( self.$name.set_text_scale(text_scale); )*
++                }
+             }
+         )*
+     };
