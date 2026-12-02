@@ -28,6 +28,7 @@ permissions:
 env:
   # Commit Veloren resmi yang menjadi dasar port Android.
   PORT_BASE: 648ec121ee78815d8c5288ec1ec648893ef20cdd
+  PORT_BASE_TREE: 8ea31330f220ba40db9a47f7844d1917052a5d83
 
 jobs:
   debug-apk:
@@ -61,8 +62,23 @@ jobs:
           git init -q src
           cd src
           git remote add upstream https://gitlab.com/veloren/veloren.git
-          git fetch -q upstream "$PORT_BASE"
-          git checkout -q --detach "$PORT_BASE"
+          # GitLab tidak mau memberi commit lewat hash saja ("not our ref"),
+          # jadi ambil riwayat master lalu cari dasar port di dalamnya.
+          git fetch -q upstream master
+          if git cat-file -e "$PORT_BASE^{commit}" 2>/dev/null; then
+            base="$PORT_BASE"
+          else
+            # Hash di fork GitHub bisa berbeda; cari commit resmi dengan isi sama.
+            base="$(git log --format='%H %T' FETCH_HEAD | awk -v t="$PORT_BASE_TREE" '$2 == t {print $1; exit}')"
+          fi
+          if [ -z "$base" ]; then
+            echo "::error::Dasar port ($PORT_BASE, tree $PORT_BASE_TREE) tidak ada di master Veloren resmi"
+            git log -3 --format='%H %T %ad %s' FETCH_HEAD
+            exit 1
+          fi
+          echo "Dasar port: $base"
+          git checkout -q --detach "$base"
+          echo "PORT_BASE_REAL=$base" >> "$GITHUB_ENV"
 
       - name: Pasang port Android di atas rilis mingguan Veloren resmi
         id: versi
@@ -78,7 +94,7 @@ jobs:
           git apply --index --verbose ../kit/android-patches/*.patch
           git commit -qm "android patches"
           port="$(git rev-parse HEAD)"
-          git diff --binary --full-index "$PORT_BASE" "$port" > "$RUNNER_TEMP/port.diff"
+          git diff --binary --full-index "$PORT_BASE_REAL" "$port" > "$RUNNER_TEMP/port.diff"
 
           # Hash commit di GitLab berbeda dari fork di GitHub, jadi tidak bisa
           # di-merge. Selisih port diterapkan dengan 3-way di atas master resmi.
