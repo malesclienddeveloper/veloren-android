@@ -58,6 +58,10 @@ jobs:
       - name: Ambil dasar port dari Veloren resmi
         env:
           GIT_LFS_SKIP_SMUDGE: "1"
+          # Tanpa filter LFS bawaan runner: PNG port ini disimpan biasa (bukan
+          # LFS), dan filter akan menganggapnya "berubah" saat pindah commit.
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_CONFIG_GLOBAL: /dev/null
         run: |
           # Riwayat penuh (tanpa partial clone): git-lfs gagal memindai clone
           # seperti itu.
@@ -84,6 +88,8 @@ jobs:
         working-directory: src
         env:
           GIT_LFS_SKIP_SMUDGE: "1"
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_CONFIG_GLOBAL: /dev/null
           # Diisi oleh "Cek update Veloren" dari API Airshipper.
           UPSTREAM_COMMIT: ${{ inputs.upstream_commit }}
         run: |
