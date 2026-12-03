@@ -280,8 +280,12 @@ jobs:
           tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n1)"
           "$tools/apksigner" sign --ks "$keystore" --ks-key-alias androiddebugkey \
             --ks-pass pass:android --key-pass pass:android \
+            --min-sdk-version 21 \
+            --v1-signing-enabled true --v2-signing-enabled true \
+            --v3-signing-enabled true \
             --out veloren-android.apk app-debug.apk
           rm "$keystore"
+          "$tools/apksigner" verify -v --min-sdk-version 21 veloren-android.apk | grep -i "^Verified using"
           certs="$("$tools/apksigner" verify --print-certs veloren-android.apk)"
           signer="$(awk '/certificate SHA-256 digest:/ {print $NF; exit}' <<< "$certs")"
           test -n "$signer"
