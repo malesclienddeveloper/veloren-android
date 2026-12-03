@@ -1,0 +1,1409 @@
+diff --git a/android/app/src/main/java/net/veloren/android/ControlEditor.java b/android/app/src/main/java/net/veloren/android/ControlEditor.java
+index f2ea3742a..23924ad4a 100644
+--- a/android/app/src/main/java/net/veloren/android/ControlEditor.java
++++ b/android/app/src/main/java/net/veloren/android/ControlEditor.java
+@@ -185,6 +185,15 @@ final class ControlEditor extends FrameLayout {
+                     drawButton(canvas, x, y + offset, arrow, "▼", chosen, true);
+                     drawButton(canvas, x - offset, y, arrow, "◀", chosen, true);
+                     drawButton(canvas, x + offset, y, arrow, "▶", chosen, true);
++                } else if (LauncherConfig.BUTTONS.get(id).cells > 1) {
++                    // A column of squares, centred on the spot, with a gap between them.
++                    int cells = LauncherConfig.BUTTONS.get(id).cells;
++                    float step = size * (1 + LauncherConfig.SKILL_GAP);
++                    for (int cell = 0; cell < cells; cell++) {
++                        float cellY = y + (cell - (cells - 1) / 2f) * step;
++                        drawButton(canvas, x, cellY, size, String.valueOf(cell + 1), chosen,
++                                spot.visible);
++                    }
+                 } else {
+                     drawButton(canvas, x, y, size, LauncherConfig.BUTTONS.get(id).label,
+                             chosen, spot.visible);
+@@ -225,8 +234,11 @@ final class ControlEditor extends FrameLayout {
+                 }
+                 LauncherConfig.Spot spot = entry.getValue();
+                 float half = diameter(entry.getKey(), spot) / 2;
++                int cells = LauncherConfig.BUTTONS.get(entry.getKey()).cells;
++                // A column of cells is taller than it is wide.
++                float halfLength = half * (cells + (cells - 1) * LauncherConfig.SKILL_GAP);
+                 if (Math.abs(x - spot.x(getWidth(), getHeight())) <= half
+-                        && Math.abs(y - spot.y(getHeight())) <= half) {
++                        && Math.abs(y - spot.y(getHeight())) <= halfLength) {
+                     found = entry.getKey();
+                 }
+             }
+diff --git a/android/app/src/main/java/net/veloren/android/LauncherConfig.java b/android/app/src/main/java/net/veloren/android/LauncherConfig.java
+index 51ed35505..072764de9 100644
+--- a/android/app/src/main/java/net/veloren/android/LauncherConfig.java
++++ b/android/app/src/main/java/net/veloren/android/LauncherConfig.java
+@@ -77,15 +77,24 @@ final class LauncherConfig {
+         final float diameter;
+         /** Only shown when it applies; unless placed, it lives in a grid of the game. */
+         final boolean optional;
++        /**
++         * How many squares of {@link #diameter} it is: the skill bar is a column of five,
++         * placed, resized and hidden as one.
++         */
++        final int cells;
+ 
+-        private Button(String id, String label, float diameter, boolean optional) {
++        private Button(String id, String label, float diameter, boolean optional, int cells) {
+             this.id = id;
+             this.label = label;
+             this.diameter = diameter;
+             this.optional = optional;
++            this.cells = cells;
+         }
+     }
+ 
++    /** Space between two cells of the skill bar, as a fraction of a cell. The game uses the same. */
++    static final float SKILL_GAP = 0.35f;
++
+     static final Map<String, Button> BUTTONS;
+ 
+     static {
+@@ -105,7 +114,8 @@ final class LauncherConfig {
+         for (int slot = 1; slot <= 5; slot++) {
+             fixed(all, "slot" + slot, String.valueOf(slot), 0.089f);
+         }
+-        fixed(all, "slotpage", "6-10", 0.089f);
++        // The five skills of the game's hotbar, slots 1-5. The round buttons above are slots 6-10.
++        all.put("skills", new Button("skills", "Skill", 0.085f, false, 5));
+         String[][] optional = {
+             {"sneak", "Jongkok"}, {"chat", "Log chat"}, {"map", "Peta"}, {"swap", "Ganti"},
+             {"draw", "Senjata"}, {"block", "Tangkis"}, {"lantern", "Lampu"},
+@@ -117,13 +127,13 @@ final class LauncherConfig {
+             {"select", "Target"}, {"accept", "Terima"}, {"decline", "Tolak"},
+         };
+         for (String[] entry : optional) {
+-            all.put(entry[0], new Button(entry[0], entry[1], 0.13f, true));
++            all.put(entry[0], new Button(entry[0], entry[1], 0.13f, true, 1));
+         }
+         BUTTONS = Collections.unmodifiableMap(all);
+     }
+ 
+     private static void fixed(Map<String, Button> all, String id, String label, float size) {
+-        all.put(id, new Button(id, label, size, false));
++        all.put(id, new Button(id, label, size, false, 1));
+     }
+ 
+     /** Buttons that must stay on screen. */
+@@ -219,7 +229,8 @@ final class LauncherConfig {
+         for (int slot = 1; slot <= 5; slot++) {
+             put("slot" + slot, 'C', (slot - 3) * 0.11f, 0.925f, 1);
+         }
+-        put("slotpage", 'C', 0.34f, 0.925f, 1);
++        // The skill bar, beside the attack button.
++        put("skills", 'R', 0.58f, 0.52f, 1);
+     }
+ 
+     /** The layout the Android port ships with. */
+diff --git a/voxygen/src/hud/mod.rs b/voxygen/src/hud/mod.rs
+index 5214ee485..847ab854d 100755
+--- a/voxygen/src/hud/mod.rs
++++ b/voxygen/src/hud/mod.rs
+@@ -414,6 +414,8 @@ pub enum PositionSpecifier {
+     DownFrom(widget::Id, f64),
+     LeftFrom(widget::Id, f64),
+     RightFrom(widget::Id, f64),
++    // Place the widget at a point of the window, measured from its middle
++    Absolute(f64, f64),
+ }
+ 
+ /// Trait which enables you to declare widget position
+@@ -496,6 +498,7 @@ impl<W: Positionable> Position for W {
+             PositionSpecifier::DownFrom(other, offset) => self.down_from(other, offset),
+             PositionSpecifier::LeftFrom(other, offset) => self.left_from(other, offset),
+             PositionSpecifier::RightFrom(other, offset) => self.right_from(other, offset),
++            PositionSpecifier::Absolute(x, y) => self.x_y(x, y),
+         }
+     }
+ }
+@@ -1369,19 +1372,29 @@ pub struct PersistedHudState {
+     pub location_markers: MapMarkers,
+ }
+ 
+-/// The pictures, tint and amount of what a hotbar slot holds, taken from the
+-/// same source as the game's own hotbar.
++/// Where the hotbar slots go on a touch screen: the cells of the skill bar and the
++/// round item buttons. The game's own skillbar draws them there, so what they show
++/// and how they behave is what the hotbar's slots do on a computer.
+ #[cfg(target_os = "android")]
+-fn touch_slot_content<K, C, I>(
+-    slot: K,
+-    source: &C,
+-    images: &I,
+-) -> Option<(Vec<conrod_core::image::Id>, Option<Color>, Option<u32>)>
+-where
+-    K: crate::ui::slot::SlotKey<C, I>,
+-{
+-    let (key, color) = slot.image_key(source)?;
+-    Some((K::image_ids(&key, images), color, slot.amount(source)))
++fn touch_slots_of(
++    shown: &[touch_buttons::Shown],
++    win_w: f64,
++    win_h: f64,
++) -> Vec<skillbar::TouchSlot> {
++    shown
++        .iter()
++        .filter_map(|button| {
++            let slot = hotbar::Slot::ALL[touch_buttons::hotbar_index(button.action)?];
++            Some(skillbar::TouchSlot {
++                slot,
++                center: [
++                    (button.center.x as f64 - 0.5) * win_w,
++                    (0.5 - button.center.y as f64) * win_h,
++                ],
++                size: win_h * button.diameter as f64,
++            })
++        })
++        .collect()
+ }
+ 
+ pub struct Hud {
+@@ -1437,6 +1450,13 @@ pub struct Hud {
+     /// The finger on the movement stick, so the stick can be drawn under it.
+     #[cfg(target_os = "android")]
+     touch_stick: Option<touch_buttons::Stick>,
++    /// The hotbar slot a finger is dragging while the game has the pointer.
++    #[cfg(target_os = "android")]
++    touch_drag: Option<(hotbar::Slot, Vec2<f32>)>,
++    /// Slot changes made by a finger while the game has the pointer. They go
++    /// through the handler of the slots' own events, like a drag with a mouse.
++    #[cfg(target_os = "android")]
++    touch_slot_events: Vec<slot::Event<slots::SlotKind>>,
+     /// Asks Android for text when a text field gets the focus.
+     #[cfg(target_os = "android")]
+     text_entry: crate::launcher_bridge::TextEntry<conrod_core::widget::Id>,
+@@ -1581,6 +1601,10 @@ impl Hud {
+             #[cfg(target_os = "android")]
+             touch_stick: None,
+             #[cfg(target_os = "android")]
++            touch_drag: None,
++            #[cfg(target_os = "android")]
++            touch_slot_events: Vec::new(),
++            #[cfg(target_os = "android")]
+             text_entry: crate::launcher_bridge::TextEntry::new(crate::launcher_bridge::keyboard()),
+             #[cfg(target_os = "android")]
+             chat_input: None,
+@@ -1635,6 +1659,32 @@ impl Hud {
+         self.touch_stick = stick;
+     }
+ 
++    /// Shows the hotbar slot `from` (0 to 9) under a finger at `position`, in
++    /// fractions of the screen; `None` when the drag is over.
++    #[cfg(target_os = "android")]
++    pub fn set_touch_drag(&mut self, drag: Option<(usize, Vec2<f32>)>) {
++        self.touch_drag = drag.and_then(|(from, position)| {
++            Some((*hotbar::Slot::ALL.get(from)?, position))
++        });
++    }
++
++    /// A hotbar slot let go of at the end of a drag: onto another slot `to` it
++    /// is swapped with it, anywhere else it is emptied. The same as with a mouse.
++    #[cfg(target_os = "android")]
++    pub fn drop_touch_slot(&mut self, from: usize, to: Option<usize>) {
++        let Some(&from) = hotbar::Slot::ALL.get(from) else {
++            return;
++        };
++        let event = match to.and_then(|to| hotbar::Slot::ALL.get(to)) {
++            Some(&to) if to != from => {
++                slot::Event::Dragged(slots::SlotKind::Hotbar(from), slots::SlotKind::Hotbar(to))
++            },
++            Some(_) => return,
++            None => slot::Event::Dropped(slots::SlotKind::Hotbar(from)),
++        };
++        self.touch_slot_events.push(event);
++    }
++
+     #[expect(clippy::single_match)] // TODO: Pending review in #587
+     fn update_layout(
+         &mut self,
+@@ -1670,6 +1720,10 @@ impl Hud {
+         // the bottom edge the skill bar goes.
+         #[cfg_attr(not(target_os = "android"), expect(unused_mut))]
+         let mut touch_hotbar = None::<f64>;
++        #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
++        let mut touch_slots = Vec::<skillbar::TouchSlot>::new();
++        #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
++        let mut touch_drag_shown = None::<skillbar::TouchDrag>;
+ 
+         if self.show.ingame {
+             prof_span!("ingame elements");
+@@ -1711,6 +1765,13 @@ impl Hud {
+             {
+                 self.touch_regions.clear();
+                 self.touch_move_zone = None;
++                touch_drag_shown = self.touch_drag.map(|(slot, at)| skillbar::TouchDrag {
++                    slot,
++                    center: [
++                        (at.x as f64 - 0.5) * ui_widgets.win_w,
++                        (0.5 - at.y as f64) * ui_widgets.win_h,
++                    ],
++                });
+                 if self.show.want_grab {
+                     let char_state = char_states.get(me);
+                     let inventory = inventories.get(me);
+@@ -1824,31 +1885,8 @@ impl Hud {
+                     touch_hotbar = touch_buttons::slot_reach(&shown, aspect, bars_half_width)
+                         .map(|reach| skillbar::bottom_above(reach as f64 * ui_widgets.win_h));
+ 
+-                    // The skill buttons show what the game's hotbar holds.
+-                    let abilities = ecs.read_storage::<comp::ActiveAbilities>();
+-                    let combos = ecs.read_storage::<comp::Combo>();
+-                    let hotbar_source = match (
+-                        inventory,
+-                        energy.get(me),
+-                        skill_sets.get(me),
+-                        bodies.get(me),
+-                    ) {
+-                        (Some(inventory), Some(energy), Some(skill_set), Some(body)) => Some((
+-                            &self.hotbar,
+-                            inventory,
+-                            energy,
+-                            skill_set,
+-                            abilities.get(me),
+-                            body,
+-                            combos.get(me),
+-                            char_state,
+-                            stances.get(me),
+-                            stats.get(me),
+-                            buffs.get(me),
+-                        )),
+-                        _ => None,
+-                    };
+-                    let hotbar_images = (&self.item_imgs, &self.imgs);
++                    // The hotbar slots are drawn by the skillbar itself, here.
++                    touch_slots = touch_slots_of(&shown, ui_widgets.win_w, ui_widgets.win_h);
+ 
+                     // Each kind of widget needs ids of its own: backdrops,
+                     // labels, pictures, then the item in a skill button with
+@@ -1876,6 +1914,10 @@ impl Hud {
+                         .set(ids[count * KINDS + 1], ui_widgets);
+                     }
+                     for button in &shown {
++                        // The skillbar draws the hotbar slots.
++                        if touch_buttons::hotbar_index(button.action).is_some() {
++                            continue;
++                        }
+                         let id = |kind: usize| ids[kind * count + button.index];
+                         let stick = self.touch_stick.filter(|_| button.id == "move");
+                         // A held stick jumps to where the drag started.
+@@ -1885,11 +1927,6 @@ impl Hud {
+                             (0.5 - place.y as f64) * ui_widgets.win_h,
+                         );
+                         let size = ui_widgets.win_h * button.diameter as f64;
+-                        let held = hotbar_source.as_ref().and_then(|source| {
+-                            let slot =
+-                                hotbar::Slot::ALL[touch_buttons::hotbar_index(button.action)?];
+-                            touch_slot_content(slot, source, &hotbar_images)
+-                        });
+                         let picture = self.touch_images.get(button.icon).copied();
+                         if let Some(picture) = picture {
+                             let tint = if button.active { 0.65 } else { 1.0 };
+@@ -1932,33 +1969,6 @@ impl Hud {
+                                     .x_y(x, y)
+                                     .set(knob_id, ui_widgets);
+                             }
+-                        } else if let Some((images, color, amount)) = held {
+-                            let Color::Rgba(r, g, b, a) =
+-                                color.unwrap_or(Color::Rgba(1.0, 1.0, 1.0, 1.0))
+-                            else {
+-                                continue;
+-                            };
+-                            // Items stay readable on very faint controls.
+-                            let alpha = opacity.max(0.6);
+-                            Image::new(animate_by_pulse(&images, self.pulse))
+-                                .w_h(size * 0.66, size * 0.66)
+-                                .x_y(center.x, center.y)
+-                                .color(Some(Color::Rgba(r, g, b, a * alpha)))
+-                                .set(id(3), ui_widgets);
+-                            if let Some(amount) = amount {
+-                                let amount = amount.to_string();
+-                                let font_size = (size * 0.22).clamp(10.0, 20.0) as u32;
+-                                let x = center.x + size * 0.18;
+-                                let y = center.y - size * 0.22;
+-                                for (kind, shift, shade) in [(4, 1.5, 0.0), (5, 0.0, 1.0)] {
+-                                    Text::new(&amount)
+-                                        .font_id(self.fonts.cyri.conrod_id)
+-                                        .font_size(self.fonts.cyri.scale(font_size))
+-                                        .color(Color::Rgba(shade, shade, shade, alpha))
+-                                        .x_y(x + shift, y - shift)
+-                                        .set(id(kind), ui_widgets);
+-                                }
+-                            }
+                         } else if picture.is_none() {
+                             // The label follows the size of its button, so the
+                             // small menu buttons do not carry the text of the
+@@ -1972,6 +1982,23 @@ impl Hud {
+                                 .set(id(1), ui_widgets);
+                         }
+                     }
++                } else {
++                    // A menu is open and the pointer is free. The hotbar slots stay
++                    // where the player put them, to drop what is dragged from the
++                    // inventory or the diary on them.
++                    let aspect = (ui_widgets.win_w / ui_widgets.win_h.max(1.0)) as f32;
++                    let ctx = touch_buttons::Context {
++                        controlling: true,
++                        ..Default::default()
++                    };
++                    let shown = touch_buttons::shown_for(
++                        &ctx,
++                        touch_buttons::View::default(),
++                        aspect,
++                        crate::launcher_config::current(),
++                        |key| key.to_owned(),
++                    );
++                    touch_slots = touch_slots_of(&shown, ui_widgets.win_w, ui_widgets.win_h);
+                 }
+             }
+ 
+@@ -3727,6 +3754,7 @@ impl Hud {
+                 buffs.get(entity),
+             )
+             .touch_hotbar(touch_hotbar)
++            .touch_slots(touch_slots, self.show.want_grab, touch_drag_shown)
+             .set(self.ids.skillbar, ui_widgets);
+ 
+             for event in skillbar_events {
+@@ -4614,7 +4642,11 @@ impl Hud {
+         }
+ 
+         // Maintain slot manager
+-        'slot_events: for event in self.slot_manager.maintain(ui_widgets) {
++        #[allow(unused_mut)]
++        let mut slot_events = self.slot_manager.maintain(ui_widgets);
++        #[cfg(target_os = "android")]
++        slot_events.append(&mut self.touch_slot_events);
++        'slot_events: for event in slot_events {
+             use slots::{AbilitySlot, InventorySlot, SlotKind::*};
+             let to_slot = |slot_kind| match slot_kind {
+                 Inventory(
+diff --git a/voxygen/src/hud/skillbar.rs b/voxygen/src/hud/skillbar.rs
+index 662d63e75..c7148cffe 100644
+--- a/voxygen/src/hud/skillbar.rs
++++ b/voxygen/src/hud/skillbar.rs
+@@ -144,6 +144,8 @@ widget_ids! {
+         slot10_text,
+         slot10_text_bg,
+         slot_highlight,
++        // The slot a finger is dragging, drawn under the finger
++        touch_drag,
+     }
+ }
+ 
+@@ -312,6 +314,28 @@ pub struct Skillbar<'a> {
+     /// Set when buttons on the touch screen stand in for the hotbar: how far
+     /// above the bottom of the screen the rest of the skill bar goes.
+     touch_hotbar: Option<f64>,
++    /// Where the touch layout puts the hotbar slots. Empty on a computer.
++    touch_slots: Vec<TouchSlot>,
++    /// The game has the pointer, so the session handles the fingers and the slots
++    /// are only drawn. With a menu open the slots are the targets of drags.
++    touch_grabbed: bool,
++    touch_drag: Option<TouchDrag>,
++}
++
++/// A hotbar slot's place on the touch screen, measured from the middle of the
++/// window like the rest of the interface.
++#[derive(Clone, Copy, Debug)]
++pub struct TouchSlot {
++    pub slot: hotbar::Slot,
++    pub center: [f64; 2],
++    pub size: f64,
++}
++
++/// A hotbar slot that a finger is dragging, and where the finger is.
++#[derive(Clone, Copy, Debug)]
++pub struct TouchDrag {
++    pub slot: hotbar::Slot,
++    pub center: [f64; 2],
+ }
+ 
+ impl<'a> Skillbar<'a> {
+@@ -379,6 +403,9 @@ impl<'a> Skillbar<'a> {
+             stats,
+             buffs,
+             touch_hotbar: None,
++            touch_slots: Vec::new(),
++            touch_grabbed: false,
++            touch_drag: None,
+         }
+     }
+ 
+@@ -389,6 +416,29 @@ impl<'a> Skillbar<'a> {
+         self
+     }
+ 
++    /// Draws the hotbar slots at the places the touch layout gives them instead of
++    /// along the bottom. They are the same slots: what they hold, how they look and
++    /// what dropping on them does is the same. With `grabbed`, the game has the
++    /// pointer and the session handles the fingers, so the slots only show; `drag`
++    /// is a slot that a finger is moving.
++    pub fn touch_slots(
++        mut self,
++        slots: Vec<TouchSlot>,
++        grabbed: bool,
++        drag: Option<TouchDrag>,
++    ) -> Self {
++        self.touch_slots = slots;
++        self.touch_grabbed = grabbed;
++        self.touch_drag = drag;
++        self
++    }
++
++    /// Whether the hotbar slots are away from their usual place, which moves
++    /// what is built around them too.
++    fn touch_layout(&self) -> bool {
++        self.touch_hotbar.is_some() || !self.touch_slots.is_empty()
++    }
++
+     fn create_new_button_with_shadow(
+         &self,
+         ui: &mut UiCell,
+@@ -699,7 +749,7 @@ impl<'a> Skillbar<'a> {
+         }
+         // Bag button and indicator
+         let bag_frame = Image::new(self.imgs.selected_exp_bg).w_h(34.0, 38.0);
+-        let bag_frame = if self.touch_hotbar.is_some() {
++        let bag_frame = if self.touch_layout() {
+             bag_frame.top_right_with_margins_on(state.ids.frame, -1.0, -37.0)
+         } else {
+             bag_frame.bottom_right_with_margins_on(state.ids.slot10, 0.0, -37.0)
+@@ -820,7 +870,7 @@ impl<'a> Skillbar<'a> {
+             .is_some()
+         {
+             // Without the slots, the experience bar moves up under the others.
+-            let offset = if self.touch_hotbar.is_some() {
++            let offset = if self.touch_layout() {
+                 -26.0
+             } else {
+                 -81.0
+@@ -915,7 +965,7 @@ impl<'a> Skillbar<'a> {
+         } else {
+             // Only show Spellbook ico
+             let book_frame = Image::new(self.imgs.selected_exp_bg).w_h(34.0, 38.0);
+-            let book_frame = if self.touch_hotbar.is_some() {
++            let book_frame = if self.touch_layout() {
+                 book_frame.top_left_with_margins_on(state.ids.frame, -1.0, -37.0)
+             } else {
+                 book_frame.bottom_left_with_margins_on(state.ids.slot1, 0.0, -37.0)
+@@ -1039,7 +1089,7 @@ impl<'a> Skillbar<'a> {
+ 
+     fn show_slotbar(&mut self, state: &State, ui: &mut UiCell, slot_offset: f64) {
+         let shortcuts = self.global_state.settings.interface.shortcut_numbers;
+-        let touch = self.touch_hotbar.is_some();
++        let touch = self.touch_layout();
+ 
+         // TODO: avoid this
+         let content_source = (
+@@ -1076,7 +1126,13 @@ impl<'a> Skillbar<'a> {
+             amount_text_color: TEXT_COLOR,
+             content_source: &content_source,
+             image_source: &image_source,
+-            slot_manager: Some(self.slot_manager),
++            // While the game has the pointer the session handles the fingers, and a
++            // slot that also reacted to them would act twice.
++            slot_manager: if self.touch_grabbed {
++                None
++            } else {
++                Some(self.slot_manager)
++            },
+             global_state: self.global_state,
+             pulse: self.pulse,
+         };
+@@ -1172,9 +1228,35 @@ impl<'a> Skillbar<'a> {
+         slot_maker.selected_slot = self.imgs.skillbar_slot;
+ 
+         let slots = slot_entries(state, slot_offset);
+-        for entry in slots.into_iter().filter(|_| !touch) {
++        // With the touch layout the slots go where it puts them and at the size it
++        // gives them. They are the same slots, set up the same way below.
++        let placed: Vec<(SlotEntry, f64)> = if self.touch_slots.is_empty() {
++            slots
++                .into_iter()
++                .filter(|_| !touch)
++                .map(|entry| (entry, 40.0))
++                .collect()
++        } else {
++            self.touch_slots
++                .iter()
++                .filter_map(|touch_slot| {
++                    let entry = slots.iter().find(|entry| entry.slot == touch_slot.slot)?;
++                    Some((
++                        SlotEntry {
++                            position: PositionSpecifier::Absolute(
++                                touch_slot.center[0],
++                                touch_slot.center[1],
++                            ),
++                            ..*entry
++                        },
++                        touch_slot.size,
++                    ))
++                })
++                .collect()
++        };
++        for (entry, size) in placed {
+             let slot = slot_maker
+-                .fabricate(entry.slot, [40.0; 2], false, false)
++                .fabricate(entry.slot, [size as f32; 2], false, false)
+                 .filled_slot(self.imgs.skillbar_slot)
+                 .position(entry.position);
+             // if there is an item attached, show item tooltip
+@@ -1218,7 +1300,7 @@ impl<'a> Skillbar<'a> {
+                             let selection_image = self.imgs.skillbar_index;
+ 
+                             Image::new(selection_image)
+-                                .w_h(42.0, 42.0)
++                                .w_h(size * 1.05, size * 1.05)
+                                 .middle_of(entry.widget_id)
+                                 .graphics_for(entry.widget_id)
+                                 .set(state.ids.slot_highlight, ui);
+@@ -1240,7 +1322,7 @@ impl<'a> Skillbar<'a> {
+                             let selection_image = self.imgs.skillbar_index;
+ 
+                             Image::new(selection_image)
+-                                .w_h(42.0, 42.0)
++                                .w_h(size * 1.05, size * 1.05)
+                                 .middle_of(entry.widget_id)
+                                 .graphics_for(entry.widget_id)
+                                 .set(state.ids.slot_highlight, ui);
+@@ -1278,6 +1360,20 @@ impl<'a> Skillbar<'a> {
+                     .set(id_bg, ui);
+             }
+         }
++        // The slot that a finger is dragging, drawn under the finger.
++        if let Some(drag) = self.touch_drag {
++            let size = self
++                .touch_slots
++                .iter()
++                .find(|touch_slot| touch_slot.slot == drag.slot)
++                .map_or(40.0, |touch_slot| touch_slot.size);
++            slot_maker
++                .fabricate(drag.slot, [size as f32; 2], false, false)
++                .filled_slot(self.imgs.skillbar_slot)
++                .x_y(drag.center[0], drag.center[1])
++                .set(state.ids.touch_drag, ui);
++        }
++
+         // M1 is primary slot on mouse, M2 is primary slot on controller
+         let (primary_id, primary_bg, secondary_id, secondary_bg) =
+             match self.global_state.window.last_input() {
+diff --git a/voxygen/src/hud/touch_buttons.rs b/voxygen/src/hud/touch_buttons.rs
+index 7fe9f2d98..b409870f6 100644
+--- a/voxygen/src/hud/touch_buttons.rs
++++ b/voxygen/src/hud/touch_buttons.rs
+@@ -32,6 +32,7 @@ use crate::{
+     game_input::GameInput,
+     launcher_config::{Anchor, LauncherConfig, Movement, Placed},
+ };
++use std::time::{Duration, Instant};
+ use vek::Vec2;
+ 
+ /// What a button does when tapped.
+@@ -43,8 +44,6 @@ pub enum Kind {
+     More,
+     /// Shows or hides the grid of less frequent actions.
+     Extra,
+-    /// Switches the five skill buttons between slots 1-5 and 6-10.
+-    SlotPage,
+ }
+ 
+ /// The inputs a button sends. A keyboard binds several actions to one key (Space
+@@ -61,6 +60,45 @@ pub fn inputs(input: GameInput) -> impl Iterator<Item = GameInput> {
+     std::iter::once(input).chain(companions.iter().copied().filter(move |&c| c != input))
+ }
+ 
++/// How long a finger rests on a hotbar slot before the touch stops being a tap.
++pub const SLOT_HOLD: Duration = Duration::from_millis(350);
++/// How far a finger moves, as a fraction of the screen height, before the touch
++/// stops being a tap.
++pub const SLOT_DRAG_DISTANCE: f32 = 0.03;
++
++/// A finger on a hotbar slot. A short touch that stays put is a tap, which uses
++/// the slot when the finger lifts. Moving more than [`SLOT_DRAG_DISTANCE`] or
++/// resting for [`SLOT_HOLD`] makes it a drag, and a drag never uses the slot:
++/// the two cannot both happen, and a drag cannot turn back into a tap.
++#[derive(Clone, Copy, Debug)]
++pub struct SlotTouch {
++    start: Vec2<f32>,
++    since: Instant,
++    dragging: bool,
++}
++
++impl SlotTouch {
++    pub fn new(start: Vec2<f32>, now: Instant) -> Self {
++        Self {
++            start,
++            since: now,
++            dragging: false,
++        }
++    }
++
++    /// Takes the finger's place in pixels and the screen's height in pixels.
++    /// Returns whether the touch is a drag.
++    pub fn update(&mut self, position: Vec2<f32>, height: f32, now: Instant) -> bool {
++        if !self.dragging
++            && (position.distance(self.start) > SLOT_DRAG_DISTANCE * height
++                || now.saturating_duration_since(self.since) >= SLOT_HOLD)
++        {
++            self.dragging = true;
++        }
++        self.dragging
++    }
++}
++
+ /// Facts about the player that decide which actions are offered.
+ #[derive(Clone, Copy, Debug, Default)]
+ pub struct Context {
+@@ -475,16 +513,48 @@ const LANE_TOGGLE: f32 = 0.09;
+ 
+ /// Widget slots of the buttons added after the respawn button.
+ const SLOT_EXTRA_TOGGLE: usize = 1 + FIXED.len() + CONTEXT_SLOTS + DEATH_SLOTS;
+-const SLOT_PAGE_TOGGLE: usize = SLOT_EXTRA_TOGGLE + 1;
++/// The skill bar, before it is split into its cells.
++const SLOT_SKILLS: usize = SLOT_EXTRA_TOGGLE + 1;
+ /// Give up while downed, or move down while swimming or climbing.
+-const SLOT_STATE: usize = SLOT_PAGE_TOGGLE + 1;
++const SLOT_STATE: usize = SLOT_SKILLS + 1;
+ const SLOT_EXTRA_FIRST: usize = SLOT_STATE + 1;
+ 
+ /// The four arrows that replace the stick in D-pad mode.
+ const SLOT_DPAD_FIRST: usize = SLOT_EXTRA_FIRST + EXTRA_ACTIONS.len();
+ 
++/// The cells of the skill bar.
++const SLOT_SKILL_CELL_FIRST: usize = SLOT_DPAD_FIRST + DPAD.len();
++
+ /// Total number of button slots; used to size the widget ids.
+-pub const COUNT: usize = SLOT_DPAD_FIRST + DPAD.len();
++pub const COUNT: usize = SLOT_SKILL_CELL_FIRST + SKILL_CELLS;
++
++/// The game's skill bar: one cell for each of the five auxiliary abilities, which the
++/// hotbar keeps in its slots 1-5 (`BASE_ABILITY_LIMIT`). The five round buttons
++/// along the top are the item side of the hotbar, slots 6-10. M1 and M2 are not
++/// cells: the game shows them apart from the hotbar and they cannot be changed.
++pub const SKILL_CELLS: usize = 5;
++/// Space between two cells, as a fraction of a cell.
++pub const SKILL_GAP: f32 = 0.35;
++const SKILL_IDS: [&str; SKILL_CELLS] = ["skills1", "skills2", "skills3", "skills4", "skills5"];
++const SKILL_ICONS: [&str; SKILL_CELLS] = ["slot1", "slot2", "slot3", "slot4", "slot5"];
++const SKILL_INPUTS: [GameInput; SKILL_CELLS] = [
++    GameInput::Slot1,
++    GameInput::Slot2,
++    GameInput::Slot3,
++    GameInput::Slot4,
++    GameInput::Slot5,
++];
++/// Cell size, and the lane and row of the bar's middle: a column left of the
++/// buttons for the context actions, beside the attack button.
++const D_SKILL: f32 = 0.085;
++const LANE_SKILLS: f32 = 0.78;
++const ROW_SKILLS: f32 = 0.62;
++/// On a narrow window there is no room beside the attack button. The bar shrinks
++/// and goes into the gap between the movement stick, the context lane and the
++/// top row of round buttons, measured from the left edge.
++const D_SKILL_NARROW: f32 = 0.05;
++const LANE_SKILLS_NARROW: f32 = 0.36;
++const ROW_SKILLS_NARROW: f32 = 0.40;
+ 
+ /// Arrows of the D-pad: name and direction from its centre (x right, y down).
+ const DPAD: [(&str, f32, f32, &str); 4] = [
+@@ -615,8 +685,6 @@ pub struct View {
+     pub more: bool,
+     /// The "Extra" grid is open. Never together with `more`.
+     pub extra: bool,
+-    /// The skill buttons act on slots 6-10.
+-    pub second_slots: bool,
+ }
+ 
+ impl View {
+@@ -630,8 +698,6 @@ impl View {
+         self.more = false;
+     }
+ 
+-    pub fn toggle_slot_page(&mut self) { self.second_slots = !self.second_slots; }
+-
+     /// Closes the open panel after `input` if that opens a window of its own,
+     /// so that the panel is not in the way afterwards.
+     pub fn pressed(&mut self, input: GameInput) {
+@@ -645,8 +711,9 @@ impl View {
+     }
+ }
+ 
+-/// The skill input and symbol that a slot button has on the second page.
+-fn second_page(input: GameInput) -> Option<(GameInput, &'static str)> {
++/// The slot a round slot button acts on. The five buttons are the item side of
++/// the hotbar, slots 6-10; the skill side is the skill bar.
++fn item_slot(input: GameInput) -> Option<(GameInput, &'static str)> {
+     match input {
+         GameInput::Slot1 => Some((GameInput::Slot6, "6")),
+         GameInput::Slot2 => Some((GameInput::Slot7, "7")),
+@@ -666,7 +733,85 @@ pub fn shown_in(
+     aspect: f32,
+     localize: impl Fn(&str) -> String,
+ ) -> Vec<Shown> {
+-    shown_pinned(ctx, view, aspect, &|_| false, localize)
++    let mut buttons = shown_pinned(ctx, view, aspect, &|_| false, localize);
++    if view.more || view.extra {
++        step_aside(&mut buttons, aspect, &|_| false);
++    }
++    expand_skills(&mut buttons, aspect);
++    buttons
++}
++
++/// Placed buttons that an open grid would cover step aside until it is closed
++/// again. So does the skill bar when it has not been placed: its default place
++/// is where a grid opens.
++fn step_aside(buttons: &mut Vec<Shown>, aspect: f32, placed: &dyn Fn(&str) -> bool) {
++    let steps_aside = |id: &str| placed(id) || id == "skills";
++    let mut grid: Vec<(Vec2<f32>, Vec2<f32>)> = buttons
++        .iter()
++        .filter(|button| {
++            (is_context_slot(button.index) || is_extra_slot(button.index))
++                && !steps_aside(button.id)
++        })
++        .map(|button| (button.center, Vec2::broadcast(button.diameter / 2.0)))
++        .collect();
++    grid.extend(panel_area(buttons, aspect).map(|area| (area.center, area.half)));
++    buttons.retain(|button| {
++        !steps_aside(button.id)
++            || matches!(button.id, "move" | "menu" | "more" | "extra")
++            || !grid.iter().any(|&(center, half)| {
++                let reach = half + extent(button);
++                (center.x - button.center.x).abs() * aspect < reach.x
++                    && (center.y - button.center.y).abs() < reach.y
++            })
++    });
++}
++
++/// Half of the width and the height of what a button covers, in screen-height
++/// units. The skill bar is a column of cells, the others are squares.
++fn extent(button: &Shown) -> Vec2<f32> {
++    if button.id == "skills" {
++        let cells = SKILL_CELLS as f32;
++        Vec2::new(
++            button.diameter / 2.0,
++            button.diameter * (cells + (cells - 1.0) * SKILL_GAP) / 2.0,
++        )
++    } else {
++        Vec2::broadcast(button.diameter / 2.0)
++    }
++}
++
++/// Replaces the skill bar by its cells, one square for each skill slot, as a
++/// column centred on the bar and kept whole on the screen.
++fn expand_skills(buttons: &mut Vec<Shown>, aspect: f32) {
++    let Some(at) = buttons.iter().position(|button| button.id == "skills") else {
++        return;
++    };
++    let mut bar = buttons.remove(at);
++    let aspect = aspect.max(0.1);
++    // However large the player makes it, the whole column has to fit.
++    let cells = SKILL_CELLS as f32;
++    bar.diameter = bar.diameter.min(1.0 / (cells + (cells - 1.0) * SKILL_GAP));
++    let reach = extent(&bar);
++    let half_width = reach.x / aspect;
++    let center = Vec2::new(
++        bar.center.x.clamp(half_width, (1.0 - half_width).max(half_width)),
++        bar.center.y.clamp(reach.y, (1.0 - reach.y).max(reach.y)),
++    );
++    let step = bar.diameter * (1.0 + SKILL_GAP);
++    let first = -step * (SKILL_CELLS - 1) as f32 / 2.0;
++    for cell in 0..SKILL_CELLS {
++        buttons.push(Shown {
++            index: SLOT_SKILL_CELL_FIRST + cell,
++            id: SKILL_IDS[cell],
++            icon: SKILL_ICONS[cell],
++            action: Some(Kind::Input(SKILL_INPUTS[cell])),
++            center: Vec2::new(center.x, center.y + first + step * cell as f32),
++            diameter: bar.diameter,
++            label: (cell + 1).to_string(),
++            active: false,
++            panel: false,
++        });
++    }
+ }
+ 
+ /// Like [`shown_in`], with the player's own choices from the launcher applied:
+@@ -685,32 +830,17 @@ pub fn shown_for(
+     buttons.retain_mut(|button| match config.buttons.get(button.id) {
+         Some(placed) => {
+             button.center = anchored(placed, aspect);
++            if button.id == "skills" {
++                // The editor draws the bar at this size however narrow the window is.
++                button.diameter = D_SKILL;
++            }
+             button.diameter *= placed.scale;
+             placed.visible || always_visible(button.id)
+         },
+         None => true,
+     });
+     if view.more || view.extra {
+-        // Placed buttons that an open grid would cover step aside until it is
+-        // closed again.
+-        let mut grid: Vec<(Vec2<f32>, Vec2<f32>)> = buttons
+-            .iter()
+-            .filter(|button| {
+-                (is_context_slot(button.index) || is_extra_slot(button.index))
+-                    && !config.buttons.contains_key(button.id)
+-            })
+-            .map(|button| (button.center, Vec2::broadcast(button.diameter / 2.0)))
+-            .collect();
+-        grid.extend(panel_area(&buttons, aspect).map(|area| (area.center, area.half)));
+-        buttons.retain(|button| {
+-            !config.buttons.contains_key(button.id)
+-                || matches!(button.id, "move" | "menu" | "more" | "extra")
+-                || !grid.iter().any(|&(center, half)| {
+-                    let reach = half + button.diameter / 2.0;
+-                    (center.x - button.center.x).abs() * aspect < reach.x
+-                        && (center.y - button.center.y).abs() < reach.y
+-                })
+-        });
++        step_aside(&mut buttons, aspect, &|id| config.buttons.contains_key(id));
+     }
+     if config.movement == Movement::Dpad
+         && let Some(stick) = buttons.iter().position(|button| button.id == "move")
+@@ -732,6 +862,7 @@ pub fn shown_for(
+             });
+         }
+     }
++    expand_skills(&mut buttons, aspect);
+     buttons
+ }
+ 
+@@ -869,15 +1000,13 @@ fn shown_pinned(
+     localize: impl Fn(&str) -> String,
+ ) -> Vec<Shown> {
+     let mut buttons = shown_core(ctx, view.more, aspect, pinned, &localize);
+-    if view.second_slots {
+-        for button in &mut buttons {
+-            if let Some(Kind::Input(input)) = button.action
+-                && let Some((input, symbol)) = second_page(input)
+-            {
+-                button.action = Some(Kind::Input(input));
+-                button.label = symbol.to_owned();
+-                button.icon = slot_name(symbol).unwrap_or(button.icon);
+-            }
++    for button in &mut buttons {
++        if let Some(Kind::Input(input)) = button.action
++            && let Some((input, symbol)) = item_slot(input)
++        {
++            button.action = Some(Kind::Input(input));
++            button.label = symbol.to_owned();
++            button.icon = slot_name(symbol).unwrap_or(button.icon);
+         }
+     }
+     if ctx.dead {
+@@ -898,15 +1027,25 @@ fn shown_pinned(
+         active: view.extra,
+         panel: false,
+     });
++    // The skill bar. It has no action of its own: `expand_skills` replaces it by
++    // its cells once the player's placement has been applied.
+     buttons.push(Shown {
+-        index: SLOT_PAGE_TOGGLE,
+-        id: "slotpage",
++        index: SLOT_SKILLS,
++        id: "skills",
+         icon: "slotpage",
+-        action: Some(Kind::SlotPage),
+-        center: center_of(Side::Left, LANE_TOGGLE, ROW_SLOT, aspect),
+-        diameter: D_SLOT,
+-        label: if view.second_slots { "1-5" } else { "6-10" }.to_owned(),
+-        active: view.second_slots,
++        action: None,
++        center: if aspect < NARROW_GRID_MAX_ASPECT {
++            center_of(Side::Left, LANE_SKILLS_NARROW, ROW_SKILLS_NARROW, aspect)
++        } else {
++            center_of(Side::Right, LANE_SKILLS, ROW_SKILLS, aspect)
++        },
++        diameter: if aspect < NARROW_GRID_MAX_ASPECT {
++            D_SKILL_NARROW
++        } else {
++            D_SKILL
++        },
++        label: String::new(),
++        active: false,
+         panel: false,
+     });
+     let state_button = if !ctx.controlling || ctx.riding {
+@@ -1861,17 +2000,8 @@ mod tests {
+     fn added_buttons_do_not_overlap_or_leave_the_screen() {
+         for (name, ctx) in contexts() {
+             for aspect in ASPECTS {
+-                for (more, extra, second_slots) in [
+-                    (false, false, false),
+-                    (true, false, true),
+-                    (false, true, false),
+-                    (false, true, true),
+-                ] {
+-                    let view = View {
+-                        more,
+-                        extra,
+-                        second_slots,
+-                    };
++                for (more, extra) in [(false, false), (true, false), (false, true)] {
++                    let view = View { more, extra };
+                     let buttons: Vec<_> = shown_in(&ctx, view, aspect, str::to_owned)
+                         .into_iter()
+                         .map(|b| (b.index, b.center.x * aspect, b.center.y, b.diameter / 2.0))
+@@ -1892,7 +2022,6 @@ mod tests {
+     fn every_hotbar_slot_and_window_is_reachable() {
+         let ctx = full_context();
+         let mut view = View::default();
+-        view.toggle_slot_page();
+         view.toggle_extra();
+         let buttons = shown_in(&ctx, view, 16.0 / 9.0, str::to_owned);
+         for input in [
+@@ -1905,7 +2034,13 @@ mod tests {
+         ] {
+             assert!(has_input(&buttons, input), "missing {input:?}");
+         }
++        // An open grid takes the unplaced skill bar's place, so it steps aside;
++        // closed, it and the round buttons are both there.
+         assert!(!has_input(&buttons, GameInput::Slot1));
++        let closed = shown_in(&ctx, View::default(), 16.0 / 9.0, str::to_owned);
++        for input in [GameInput::Slot1, GameInput::Slot5, GameInput::Slot6] {
++            assert!(has_input(&closed, input), "missing {input:?}");
++        }
+     }
+ 
+     #[test]
+@@ -1961,11 +2096,7 @@ mod tests {
+             "button.jump=R,0.5,0.5,2,1\nbutton.attack=R,0.2,0.2,1,0\n\
+              button.menu=C,0,0.1,1,0\nbutton.slot1=C,-0.2,0.9,1,1\n",
+         );
+-        let view = View {
+-            second_slots: true,
+-            ..View::default()
+-        };
+-        let buttons = shown_for(&full_context(), view, 2.0, &config, str::to_owned);
++        let buttons = shown_for(&full_context(), View::default(), 2.0, &config, str::to_owned);
+         let jump = by_id(&buttons, "jump").unwrap();
+         assert_eq!(jump.center, Vec2::new(0.75, 0.5));
+         assert_eq!(jump.diameter, D_SMALL * 2.0);
+@@ -2050,11 +2181,10 @@ mod tests {
+         ];
+         for ctx in contexts {
+             for config in [LauncherConfig::default(), custom("movement=dpad\n")] {
+-                for view in [(false, false, false), (true, false, true), (false, true, true)] {
++                for view in [(false, false), (true, false), (false, true)] {
+                     let view = View {
+                         more: view.0,
+                         extra: view.1,
+-                        second_slots: view.2,
+                     };
+                     let buttons = shown_for(&ctx, view, 2.0, &config, str::to_owned);
+                     let mut ids = std::collections::HashSet::new();
+@@ -2229,13 +2359,10 @@ mod tests {
+             controlling: true,
+             ..Context::default()
+         };
+-        let mut view = View::default();
+-        let mut found = Vec::new();
+-        for _ in 0..2 {
+-            let shown = shown_in(&ctx, view, 16.0 / 9.0, |key| key.to_owned());
+-            found.extend(shown.iter().filter_map(|b| hotbar_index(b.action)));
+-            view.toggle_slot_page();
+-        }
++        let shown = shown_in(&ctx, View::default(), 16.0 / 9.0, |key| key.to_owned());
++        // Every slot has exactly one button: the skill bar holds 1-5, the round
++        // buttons 6-10.
++        let mut found: Vec<_> = shown.iter().filter_map(|b| hotbar_index(b.action)).collect();
+         found.sort_unstable();
+         assert_eq!(found, (0..10).collect::<Vec<_>>());
+         assert_eq!(hotbar_index(Some(Kind::Input(GameInput::Jump))), None);
+@@ -2263,4 +2390,202 @@ mod tests {
+         let bottom = reach(&[slot(0.5, 0.92), slot(0.5, 0.175)]).unwrap();
+         assert!((bottom - 0.13).abs() < 1e-5);
+     }
++
++    fn skill_cells(buttons: &[Shown]) -> Vec<&Shown> {
++        let mut cells: Vec<_> = buttons
++            .iter()
++            .filter(|b| b.id.starts_with("skills"))
++            .collect();
++        cells.sort_by_key(|b| b.index);
++        cells
++    }
++
++    #[test]
++    fn the_skill_bar_is_five_cells_for_slots_one_to_five() {
++        for (name, ctx) in contexts() {
++            for aspect in ASPECTS {
++                let buttons = shown_in(&ctx, View::default(), aspect, str::to_owned);
++                let cells = skill_cells(&buttons);
++                if ctx.dead {
++                    // Only the menus and the respawn button are left.
++                    assert!(cells.is_empty(), "{name} at {aspect:.2}");
++                    continue;
++                }
++                assert_eq!(cells.len(), SKILL_CELLS, "{name} at {aspect:.2}");
++                assert!(by_id(&buttons, "skills").is_none(), "the bar itself is replaced");
++                for (cell, button) in cells.iter().enumerate() {
++                    assert_eq!(
++                        button.action,
++                        Some(Kind::Input(SKILL_INPUTS[cell])),
++                        "{name} at {aspect:.2}"
++                    );
++                    assert_eq!(hotbar_index(button.action), Some(cell));
++                    assert_eq!(button.diameter, cells[0].diameter);
++                    assert_eq!(button.center.x, cells[0].center.x);
++                    assert!(ICONS.contains(&button.icon));
++                }
++                // One column, in order, with the gap between its cells.
++                for pair in cells.windows(2) {
++                    let step = pair[1].center.y - pair[0].center.y;
++                    let expected = pair[0].diameter * (1.0 + SKILL_GAP);
++                    assert!((step - expected).abs() < 1e-5, "{name} at {aspect:.2}");
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn no_slot_has_two_buttons() {
++        for (name, ctx) in contexts() {
++            for aspect in ASPECTS {
++                for view in [View::default(), View { more: true, extra: false }] {
++                    let buttons = shown_in(&ctx, view, aspect, str::to_owned);
++                    let mut found: Vec<_> =
++                        buttons.iter().filter_map(|b| hotbar_index(b.action)).collect();
++                    found.sort_unstable();
++                    let all = found.len();
++                    found.dedup();
++                    assert_eq!(found.len(), all, "{name} at {aspect:.2} {view:?}");
++                    if ctx.dead {
++                        assert!(found.is_empty(), "{name} at {aspect:.2} {view:?}");
++                        continue;
++                    }
++                    // Only an open grid can make the unplaced skill bar step aside.
++                    let expected = if view.more { 5..=10 } else { 10..=10 };
++                    assert!(expected.contains(&all), "{name} at {aspect:.2} {view:?}: {all}");
++                    // The round buttons are the item side only.
++                    for button in &buttons {
++                        if let Some(index) = hotbar_index(button.action)
++                            && button.id.starts_with("slot")
++                        {
++                            assert!(index >= SKILL_CELLS, "{} is a skill slot", button.id);
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn the_skill_bar_is_placed_resized_and_hidden_like_any_button() {
++        let ctx = full_context();
++        let at = |text: &str| shown_for(&ctx, View::default(), 2.0, &custom(text), str::to_owned);
++        // Moved and enlarged: the column is centred where it was put.
++        let moved = at("button.skills=R,0.4,0.5,1.5,1\n");
++        let cells = skill_cells(&moved);
++        assert_eq!(cells.len(), SKILL_CELLS);
++        assert!((cells[0].diameter - D_SKILL * 1.5).abs() < 1e-6);
++        assert!((cells[0].center.x - 0.8).abs() < 1e-5);
++        let middle = (cells[0].center.y + cells[SKILL_CELLS - 1].center.y) / 2.0;
++        assert!((middle - 0.5).abs() < 1e-5);
++        // Hidden: no cells, and no other button takes over slots 1-5.
++        let hidden = at("button.skills=R,0.4,0.5,1,0\n");
++        assert!(skill_cells(&hidden).is_empty());
++        assert!(!has_input(&hidden, GameInput::Slot1));
++        assert!(has_input(&hidden, GameInput::Slot6));
++        // A layout from before the skill bar existed keeps working, with the bar
++        // in its default place.
++        let old = at("button.jump=R,0.5,0.5,1,1\n");
++        let default = shown_in(&ctx, View::default(), 2.0, str::to_owned);
++        assert_eq!(
++            skill_cells(&old).iter().map(|b| b.center).collect::<Vec<_>>(),
++            skill_cells(&default).iter().map(|b| b.center).collect::<Vec<_>>()
++        );
++    }
++
++    #[test]
++    fn the_skill_bar_stays_whole_on_the_screen() {
++        let ctx = full_context();
++        for text in [
++            "button.skills=R,0.0,0.99,3,1\n",
++            "button.skills=L,0.0,0.0,3,1\n",
++            "button.skills=C,5.0,0.5,1,1\n",
++        ] {
++            let buttons = shown_for(&ctx, View::default(), 2.0, &custom(text), str::to_owned);
++            for cell in skill_cells(&buttons) {
++                let radius = cell.diameter / 2.0;
++                assert!(cell.center.x * 2.0 - radius >= -1e-5, "{text}");
++                assert!(cell.center.x * 2.0 + radius <= 2.0 + 1e-5, "{text}");
++                assert!(cell.center.y - radius >= -1e-5, "{text}");
++                assert!(cell.center.y + radius <= 1.0 + 1e-5, "{text}");
++            }
++        }
++    }
++
++    #[test]
++    fn the_skill_bar_keeps_clear_of_the_combat_buttons() {
++        let ctx = full_context();
++        for aspect in ASPECTS {
++            let buttons = shown_in(&ctx, View::default(), aspect, str::to_owned);
++            for cell in skill_cells(&buttons) {
++                for other in &buttons {
++                    if other.id.starts_with("skills") {
++                        continue;
++                    }
++                    let reach = (cell.diameter + other.diameter) / 2.0;
++                    let apart = (cell.center.x - other.center.x).abs() * aspect >= reach
++                        || (cell.center.y - other.center.y).abs() >= reach;
++                    assert!(apart, "{} covers {} at {aspect:.2}", cell.id, other.id);
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn a_short_touch_that_stays_put_is_a_tap() {
++        let start = Instant::now();
++        let mut touch = SlotTouch::new(Vec2::new(100.0, 100.0), start);
++        // A little jitter, a little time.
++        assert!(!touch.update(Vec2::new(104.0, 97.0), 1000.0, start));
++        assert!(!touch.update(
++            Vec2::new(100.0, 100.0),
++            1000.0,
++            start + SLOT_HOLD - Duration::from_millis(1)
++        ));
++    }
++
++    #[test]
++    fn moving_far_enough_or_resting_long_enough_is_a_drag() {
++        let start = Instant::now();
++        let mut moved = SlotTouch::new(Vec2::new(100.0, 100.0), start);
++        assert!(moved.update(Vec2::new(100.0, 100.0 + 31.0), 1000.0, start));
++        let mut held = SlotTouch::new(Vec2::new(100.0, 100.0), start);
++        assert!(held.update(Vec2::new(100.0, 100.0), 1000.0, start + SLOT_HOLD));
++    }
++
++    #[test]
++    fn a_drag_never_turns_back_into_a_tap() {
++        let start = Instant::now();
++        let mut touch = SlotTouch::new(Vec2::new(100.0, 100.0), start);
++        assert!(touch.update(Vec2::new(200.0, 100.0), 1000.0, start));
++        // Back where it began, well within the time.
++        assert!(touch.update(Vec2::new(100.0, 100.0), 1000.0, start));
++    }
++
++    #[test]
++    fn the_distance_follows_the_size_of_the_screen() {
++        let start = Instant::now();
++        // 20 px is a drag on a small screen and a wobble on a large one.
++        let mut small = SlotTouch::new(Vec2::zero(), start);
++        assert!(small.update(Vec2::new(20.0, 0.0), 500.0, start));
++        let mut large = SlotTouch::new(Vec2::zero(), start);
++        assert!(!large.update(Vec2::new(20.0, 0.0), 1500.0, start));
++    }
++
++    #[test]
++    fn a_placed_skill_bar_has_the_size_the_editor_shows() {
++        let ctx = full_context();
++        for aspect in [1.0, 2.0] {
++            let buttons = shown_for(
++                &ctx,
++                View::default(),
++                aspect,
++                &custom("button.skills=R,0.5,0.5,1.2,1\n"),
++                str::to_owned,
++            );
++            for cell in skill_cells(&buttons) {
++                assert!((cell.diameter - D_SKILL * 1.2).abs() < 1e-6, "at {aspect}");
++            }
++        }
++    }
+ }
+diff --git a/voxygen/src/session/mod.rs b/voxygen/src/session/mod.rs
+index 5c321f82f..a939237ec 100644
+--- a/voxygen/src/session/mod.rs
++++ b/voxygen/src/session/mod.rs
+@@ -110,6 +110,17 @@ enum AndroidTouchControl {
+         last: Vec2<f32>,
+     },
+     Button(GameInput),
++    /// A finger on a hotbar slot. A tap uses the slot when the finger lifts; a drag
++    /// swaps it with another slot or empties it, and uses nothing. Nothing is sent
++    /// when the finger goes down, so that a drag has not already used the slot.
++    Slot {
++        button: GameInput,
++        /// The slot, 0 to 9.
++        index: usize,
++        touch: crate::hud::touch_buttons::SlotTouch,
++        /// Where the finger last was, in pixels.
++        last: Vec2<f32>,
++    },
+     /// A button that only changes the overlay. Acts on press and sends no input.
+     Overlay,
+ }
+@@ -130,6 +141,20 @@ fn android_touch_button(
+     })
+ }
+ 
++/// The hotbar slot (0 to 9) under `position`, if there is one.
++#[cfg(target_os = "android")]
++fn android_touch_slot(
++    regions: &[crate::hud::touch_buttons::Region],
++    position: Vec2<f32>,
++    width: f32,
++    height: f32,
++) -> Option<usize> {
++    regions
++        .iter()
++        .find(|region| region.contains(position, width, height))
++        .and_then(|region| crate::hud::touch_buttons::hotbar_index(Some(region.action)))
++}
++
+ #[derive(Default)]
+ pub struct PlayerDebugLines {
+     pub chunk_normal: Option<DebugShapeId>,
+@@ -278,11 +303,34 @@ impl SessionState {
+                             .send_event(Event::InputUpdate(input, false));
+                     }
+                 },
++                AndroidTouchControl::Slot { .. } => self.hud.set_touch_drag(None),
+                 AndroidTouchControl::Overlay | AndroidTouchControl::Look { .. } => {},
+             }
+         }
+     }
+ 
++    /// A finger that rests on a hotbar slot starts a drag after a moment, without
++    /// having to move.
++    #[cfg(target_os = "android")]
++    fn update_android_slot_holds(&mut self, global_state: &GlobalState) {
++        let size = global_state.window.window().inner_size();
++        let (width, height) = (size.width as f32, size.height as f32);
++        if width <= 0.0 || height <= 0.0 {
++            return;
++        }
++        let now = std::time::Instant::now();
++        for control in self.android_touches.values_mut() {
++            if let AndroidTouchControl::Slot {
++                index, touch, last, ..
++            } = control
++                && touch.update(*last, height, now)
++            {
++                self.hud
++                    .set_touch_drag(Some((*index, Vec2::new(last.x / width, last.y / height))));
++            }
++        }
++    }
++
+     #[cfg(target_os = "android")]
+     fn handle_android_touch(
+         &mut self,
+@@ -317,13 +365,28 @@ impl SessionState {
+                 {
+                     match action {
+                         Kind::Input(button) => {
+-                            self.hud.touch_view_mut().pressed(button);
+-                            for input in crate::hud::touch_buttons::inputs(button) {
+-                                global_state
+-                                    .window
+-                                    .send_event(Event::InputUpdate(input, true));
++                            if let Some(index) =
++                                crate::hud::touch_buttons::hotbar_index(Some(Kind::Input(button)))
++                            {
++                                // Wait to see whether it is a tap or a drag.
++                                AndroidTouchControl::Slot {
++                                    button,
++                                    index,
++                                    touch: crate::hud::touch_buttons::SlotTouch::new(
++                                        position,
++                                        std::time::Instant::now(),
++                                    ),
++                                    last: position,
++                                }
++                            } else {
++                                self.hud.touch_view_mut().pressed(button);
++                                for input in crate::hud::touch_buttons::inputs(button) {
++                                    global_state
++                                        .window
++                                        .send_event(Event::InputUpdate(input, true));
++                                }
++                                AndroidTouchControl::Button(button)
+                             }
+-                            AndroidTouchControl::Button(button)
+                         },
+                         Kind::More => {
+                             self.hud.touch_view_mut().toggle_more();
+@@ -333,10 +396,6 @@ impl SessionState {
+                             self.hud.touch_view_mut().toggle_extra();
+                             AndroidTouchControl::Overlay
+                         },
+-                        Kind::SlotPage => {
+-                            self.hud.touch_view_mut().toggle_slot_page();
+-                            AndroidTouchControl::Overlay
+-                        },
+                     }
+                 } else if let Some(zone) = self
+                     .hud
+@@ -415,6 +474,15 @@ impl SessionState {
+                                 delta.y * sensitivity * invert_y,
+                             )));
+                         },
++                        AndroidTouchControl::Slot { index, touch, last, .. } => {
++                            *last = position;
++                            if touch.update(position, height, std::time::Instant::now()) {
++                                self.hud.set_touch_drag(Some((
++                                    *index,
++                                    Vec2::new(position.x / width, position.y / height),
++                                )));
++                            }
++                        },
+                         AndroidTouchControl::Button(_) | AndroidTouchControl::Overlay => {},
+                     }
+                 }
+@@ -438,6 +506,41 @@ impl SessionState {
+                                     .send_event(Event::InputUpdate(input, false));
+                             }
+                         },
++                        AndroidTouchControl::Slot {
++                            button,
++                            index,
++                            mut touch,
++                            ..
++                        } => {
++                            self.hud.set_touch_drag(None);
++                            let cancelled = matches!(phase, TouchPhase::Cancelled);
++                            let dragging =
++                                touch.update(position, height, std::time::Instant::now());
++                            if cancelled {
++                                // The system took the touch away: change nothing.
++                            } else if dragging {
++                                // Like a mouse: onto another slot swaps the two,
++                                // anywhere else empties the one that was dragged.
++                                let target = android_touch_slot(
++                                    self.hud.touch_regions(),
++                                    position,
++                                    width,
++                                    height,
++                                );
++                                self.hud.drop_touch_slot(index, target);
++                            } else {
++                                // A tap: press and let go, as a quick key press.
++                                self.hud.touch_view_mut().pressed(button);
++                                for input in crate::hud::touch_buttons::inputs(button) {
++                                    global_state
++                                        .window
++                                        .send_event(Event::InputUpdate(input, true));
++                                    global_state
++                                        .window
++                                        .send_event(Event::InputUpdate(input, false));
++                                }
++                            }
++                        },
+                         AndroidTouchControl::Overlay | AndroidTouchControl::Look { .. } => {},
+                     }
+                 }
+@@ -936,6 +1039,8 @@ impl PlayState for SessionState {
+ 
+     fn tick(&mut self, global_state: &mut GlobalState, events: Vec<Event>) -> PlayStateResult {
+         span!(_guard, "tick", "<Session as PlayState>::tick");
++        #[cfg(target_os = "android")]
++        self.update_android_slot_holds(global_state);
+         // TODO: let mut client = self.client.borrow_mut();
+         // TODO: can this be a method on the session or are there borrowcheck issues?
+         let (client_presence, client_type, client_registered) = {
